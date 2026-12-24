@@ -1,5 +1,8 @@
-//! Interface byte counters (`NET_RT_IFLIST2`, 64-bit), the primary interface (SystemConfiguration)
-//! and its IPv4 address (`getifaddrs`).
+//! Interface byte counters (the interface MIB, `IFMIB_IFDATA`, 64-bit), the primary interface
+//! (SystemConfiguration) and its IPv4 address (`getifaddrs`).
+//!
+//! `NET_RT_IFLIST2` is deliberately not used: without Apple's private entitlement the kernel
+//! truncates its byte counters to 32 bits, which makes totals and rates wrong.
 
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -20,93 +23,139 @@ pub struct IfaceCounters {
     pub tx_bytes: u64,
 }
 
-/// Reads every interface with its 64-bit counters. Empty on failure.
-pub fn read_counters() -> Vec<IfaceCounters> {
-    let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0];
-    let mut len = 0usize;
-    // SAFETY: querying the required buffer length; no output buffer is passed.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as u32,
-            std::ptr::null_mut(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 || len == 0 {
-        return Vec::new();
-    }
-    // Interfaces can appear between the two calls; a little slack avoids a retry loop.
-    len += len / 8;
-    let mut buf = vec![0u8; len];
-    // SAFETY: `buf` has `len` writable bytes; the kernel writes at most `len` bytes and reports
-    // the real length back in `len`.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as u32,
-            buf.as_mut_ptr().cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 {
-        return Vec::new();
-    }
-    parse_iflist(&buf[..len.min(buf.len())])
+/// `IFMIB_IFDATA` selects the per-interface table of the `PF_LINK` MIB (`net/if_mib.h`).
+const IFMIB_IFDATA: libc::c_int = 2;
+/// `IFDATA_GENERAL` selects the generic statistics of one interface.
+const IFDATA_GENERAL: libc::c_int = 1;
+/// `NETLINK_GENERIC` is 0 and is the third MIB component for the interface table.
+const NETLINK_GENERIC: libc::c_int = 0;
+
+/// `struct if_data64` from `net/if_var.h`. The header packs it with `#pragma pack(4)`, so the
+/// 64-bit fields are only 4-byte aligned. `ifi_lastchange` is `timeval32` in this header.
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+#[allow(
+    dead_code,
+    reason = "mirrors the kernel layout; only the byte counters are read"
+)]
+struct IfData64 {
+    ifi_type: u8,
+    ifi_typelen: u8,
+    ifi_physical: u8,
+    ifi_addrlen: u8,
+    ifi_hdrlen: u8,
+    ifi_recvquota: u8,
+    ifi_xmitquota: u8,
+    ifi_unused1: u8,
+    ifi_mtu: u32,
+    ifi_metric: u32,
+    ifi_baudrate: u64,
+    ifi_ipackets: u64,
+    ifi_ierrors: u64,
+    ifi_opackets: u64,
+    ifi_oerrors: u64,
+    ifi_collisions: u64,
+    ifi_ibytes: u64,
+    ifi_obytes: u64,
+    ifi_imcasts: u64,
+    ifi_omcasts: u64,
+    ifi_iqdrops: u64,
+    ifi_noproto: u64,
+    ifi_recvtiming: u32,
+    ifi_xmittiming: u32,
+    ifi_lastchange: [u32; 2],
 }
 
-/// Walks the `if_msghdr2` records (`RTM_IFINFO2`) in a `NET_RT_IFLIST2` buffer.
-fn parse_iflist(buf: &[u8]) -> Vec<IfaceCounters> {
+/// `struct ifmibdata` from `net/if_mib.h`, as returned by the `IFMIB_IFDATA` sysctl.
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(
+    dead_code,
+    reason = "mirrors the kernel layout; only the name and byte counters are read"
+)]
+struct IfMibData {
+    ifmd_name: [libc::c_char; libc::IF_NAMESIZE],
+    ifmd_pcount: u32,
+    ifmd_flags: u32,
+    ifmd_snd_len: u32,
+    ifmd_snd_maxlen: u32,
+    ifmd_snd_drops: u32,
+    ifmd_filler: [u32; 4],
+    ifmd_data: IfData64,
+}
+
+// The kernel fills exactly this many bytes; a mismatch would make every read fail.
+const _: () = assert!(std::mem::size_of::<IfData64>() == 128);
+const _: () = assert!(std::mem::size_of::<IfMibData>() == 180);
+
+/// Reads every interface with its 64-bit counters. Empty on failure.
+pub fn read_counters() -> Vec<IfaceCounters> {
+    interface_indices()
+        .into_iter()
+        .filter_map(read_ifmib)
+        .collect()
+}
+
+/// Kernel index of every interface, from `if_nameindex`.
+fn interface_indices() -> Vec<u32> {
+    // SAFETY: returns a heap array terminated by an entry with index 0 and a NULL name, or NULL.
+    let list = unsafe { libc::if_nameindex() };
+    if list.is_null() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let header_len = std::mem::size_of::<libc::if_msghdr>();
-    let mut offset = 0usize;
-    while offset + header_len <= buf.len() {
-        // SAFETY: `read_unaligned` of the fixed-size header prefix; the record length is taken
-        // from it and validated below before we read the full `if_msghdr2`.
-        let msglen =
-            unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<libc::if_msghdr>()) }
-                .ifm_msglen as usize;
-        if msglen == 0 || offset + msglen > buf.len() {
-            break;
+    let mut cur = list;
+    // SAFETY: walks the terminated array owned by `list`; it is freed exactly once below.
+    unsafe {
+        while (*cur).if_index != 0 {
+            out.push((*cur).if_index);
+            cur = cur.add(1);
         }
-        let record = &buf[offset..offset + msglen];
-        if msglen >= std::mem::size_of::<libc::if_msghdr2>() && is_ifinfo2(record) {
-            // SAFETY: the record is at least `size_of::<if_msghdr2>()` bytes and has been
-            // checked to be an RTM_IFINFO2 message; `read_unaligned` tolerates any alignment.
-            let hdr =
-                unsafe { std::ptr::read_unaligned(record.as_ptr().cast::<libc::if_msghdr2>()) };
-            if let Some(name) = index_name(u32::from(hdr.ifm_index)) {
-                out.push(IfaceCounters {
-                    name,
-                    rx_bytes: hdr.ifm_data.ifi_ibytes,
-                    tx_bytes: hdr.ifm_data.ifi_obytes,
-                });
-            }
-        }
-        offset += msglen;
+        libc::if_freenameindex(list);
     }
     out
 }
 
-fn is_ifinfo2(record: &[u8]) -> bool {
-    // ifm_type is the byte after ifm_version (both u8) following the u16 length.
-    record.get(3).copied() == Some(libc::RTM_IFINFO2 as u8)
-}
-
-fn index_name(index: u32) -> Option<String> {
-    let mut buf = [0 as libc::c_char; libc::IF_NAMESIZE];
-    // SAFETY: `buf` has IF_NAMESIZE bytes, which is what `if_indextoname` requires.
-    let p = unsafe { libc::if_indextoname(index, buf.as_mut_ptr()) };
-    if p.is_null() {
+/// Reads one interface through the `IFMIB_IFDATA` sysctl. `None` if the index is gone.
+fn read_ifmib(index: u32) -> Option<IfaceCounters> {
+    let mut mib = [
+        libc::CTL_NET,
+        libc::PF_LINK,
+        NETLINK_GENERIC,
+        IFMIB_IFDATA,
+        index as libc::c_int,
+        IFDATA_GENERAL,
+    ];
+    // SAFETY: `IfMibData` is plain integers and arrays of them, so all-zero bytes are valid.
+    let mut data: IfMibData = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<IfMibData>();
+    // SAFETY: `data` is a writable buffer of `len` bytes; the kernel writes at most `len` bytes
+    // and reports the length it produced, which is validated below.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as u32,
+            (&mut data as *mut IfMibData).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len != std::mem::size_of::<IfMibData>() {
         return None;
     }
-    // SAFETY: on success `if_indextoname` wrote a NUL-terminated name into `buf`.
-    let name = unsafe { CStr::from_ptr(buf.as_ptr()) };
-    name.to_str().ok().map(str::to_owned)
+    // SAFETY: the kernel NUL-terminates `ifmd_name` within its IFNAMSIZ bytes.
+    let name = unsafe { CStr::from_ptr(data.ifmd_name.as_ptr()) }
+        .to_str()
+        .ok()?
+        .to_owned();
+    // Copy the packed fields by value; references into a packed struct are not allowed.
+    let counters = data.ifmd_data;
+    Some(IfaceCounters {
+        name,
+        rx_bytes: counters.ifi_ibytes,
+        tx_bytes: counters.ifi_obytes,
+    })
 }
 
 /// One tick of interface-level network data.
@@ -351,4 +400,36 @@ pub fn active_physical_with_ipv4() -> Vec<String> {
     // SAFETY: freed exactly once.
     unsafe { libc::freeifaddrs(head) };
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_indexed_interface_is_read_through_the_mib() {
+        let indices = interface_indices();
+        assert!(!indices.is_empty(), "if_nameindex lists at least lo0");
+        let counters = read_counters();
+        assert_eq!(
+            counters.len(),
+            indices.len(),
+            "every index must yield counters"
+        );
+        assert!(
+            counters.iter().any(|c| c.name == "lo0"),
+            "loopback is always present"
+        );
+    }
+
+    #[test]
+    fn loopback_counters_never_go_backwards() {
+        // A 32-bit wrap would show up here as a drop in the cumulative counters.
+        let first = read_counters();
+        let second = read_counters();
+        let lo_first = first.iter().find(|c| c.name == "lo0").expect("lo0");
+        let lo_second = second.iter().find(|c| c.name == "lo0").expect("lo0");
+        assert!(lo_second.rx_bytes >= lo_first.rx_bytes);
+        assert!(lo_second.tx_bytes >= lo_first.tx_bytes);
+    }
 }

@@ -12,6 +12,8 @@ pub const GRID: u32 = 0x454545;
 pub const CHART_BG: u32 = 0x252525;
 pub const TEXT: u32 = 0xffffff;
 pub const TEXT_DIM: u32 = 0xa6a6a6;
+pub const SCROLLBAR_THUMB: u32 = 0x6e6e6e;
+pub const SCROLLBAR_THUMB_HOVER: u32 = 0x9a9a9a;
 
 pub const CPU: u32 = 0x4cc2ff;
 pub const MEMORY: u32 = 0xb07cf0;

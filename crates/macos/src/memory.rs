@@ -2,7 +2,7 @@
 
 use monitor_core::MemoryStats;
 
-use crate::ffi::{self, mach_host_self};
+use crate::ffi;
 use crate::sysctl;
 
 /// Reads system memory: `hw.memsize`, `vm.swapusage` and `host_statistics64(HOST_VM_INFO64)`.
@@ -16,7 +16,7 @@ pub fn read() -> Option<MemoryStats> {
 
 /// VM page counters and the real host page size (16 KiB on Apple Silicon).
 fn vm_counts() -> Option<(VmCounts, u64)> {
-    let host = unsafe { mach_host_self() };
+    let host = ffi::host_port();
     let mut page: libc::vm_size_t = 0;
     // SAFETY: `page` is a valid out-pointer for the call.
     if unsafe { ffi::host_page_size(host, &mut page) } != ffi::KERN_SUCCESS || page == 0 {

@@ -3,6 +3,7 @@
 //! Dev-only: `ACTIVITY_MONITOR_PAGE` opens directly on a page, e.g. `processes`,
 //! `stats`, `stats:cpu`, `stats:memory`, `stats:network`, `stats:gpu`.
 
+#[cfg(test)]
 mod demo;
 mod sampling;
 mod state;
@@ -10,22 +11,18 @@ mod theme;
 mod views;
 
 use gpui::{
-    App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
-    prelude::*, px, size,
+    App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
 
 use state::{Page, StatsCard};
-use views::{CloseWindow, Monitor, Quit};
+use views::{Monitor, Quit};
 
 const PAGE_ENV: &str = "ACTIVITY_MONITOR_PAGE";
 
 fn main() {
     application().run(|cx: &mut App| {
-        cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-w", CloseWindow, None),
-        ]);
+        views::install_keybindings(cx);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         cx.set_menus([
             Menu::new("Activity Monitor").items([MenuItem::action("Quit Activity Monitor", Quit)])
@@ -42,8 +39,9 @@ fn main() {
             .and_then(|value| state::parse_page(&value))
             .unwrap_or((Page::Processes, StatsCard::Cpu));
 
+        // The sampler is built on its own thread, so it never has to be `Send`.
         let samples = sampling::spawn(
-            || -> Box<dyn monitor_core::Sampler> { Box::new(demo::DemoSampler::new()) },
+            || -> Box<dyn monitor_core::Sampler> { Box::new(monitor_macos::MacSampler::new()) },
             sampling::SAMPLE_INTERVAL,
         );
 

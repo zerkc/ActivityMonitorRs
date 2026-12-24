@@ -1,13 +1,13 @@
 //! Per-core CPU usage, core kinds, brand, uptime and logical CPU count.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use monitor_core::{CoreKind, CoreStats};
 
 use crate::cf::{as_bytes, as_i64};
-use crate::ffi::{self, mach_host_self};
+use crate::ffi;
 use crate::iokit;
 use crate::rates::core_percent;
 use crate::sysctl;
@@ -95,7 +95,7 @@ fn processor_ticks() -> Option<Vec<[u32; 4]>> {
     // hands us `info_count` integers that we must release with `vm_deallocate` below.
     let kr = unsafe {
         libc::host_processor_info(
-            mach_host_self(),
+            ffi::host_port(),
             libc::PROCESSOR_CPU_LOAD_INFO,
             &mut count,
             &mut info,
@@ -124,6 +124,52 @@ fn processor_ticks() -> Option<Vec<[u32; 4]>> {
         );
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Number of threads on the machine, from the default processor set's load statistics.
+/// Works without root. `None` if the kernel refuses either call.
+pub fn thread_count() -> Option<u32> {
+    let pset = default_processor_set()?;
+    let mut info = ProcessorSetLoadInfo::default();
+    // The kernel takes the length in `integer_t` words.
+    let mut words =
+        (std::mem::size_of::<ProcessorSetLoadInfo>() / std::mem::size_of::<i32>()) as u32;
+    // SAFETY: `info` is `repr(C)` with four `integer_t` fields, matching `processor_set_load_info`;
+    // `words` is its length in those words, so the kernel cannot write past it.
+    let kr = unsafe {
+        ffi::processor_set_statistics(
+            pset,
+            libc::PROCESSOR_SET_LOAD_INFO,
+            (&mut info as *mut ProcessorSetLoadInfo).cast(),
+            &mut words,
+        )
+    };
+    if kr != ffi::KERN_SUCCESS {
+        return None;
+    }
+    u32::try_from(info.thread_count).ok()
+}
+
+/// `processor_set_load_info` from `mach/processor_info.h`.
+#[repr(C)]
+#[derive(Default)]
+struct ProcessorSetLoadInfo {
+    task_count: i32,
+    thread_count: i32,
+    load_average: i32,
+    mach_factor: i32,
+}
+
+/// The default processor set's name port, looked up once. `processor_set_default` hands out a
+/// new send right on every call, so calling it per tick would leak references.
+fn default_processor_set() -> Option<libc::mach_port_t> {
+    static PSET: OnceLock<Option<libc::mach_port_t>> = OnceLock::new();
+    *PSET.get_or_init(|| {
+        let mut pset: libc::mach_port_t = 0;
+        // SAFETY: `pset` is a valid out-pointer; the host port is this host's.
+        let kr = unsafe { ffi::processor_set_default(ffi::host_port(), &mut pset) };
+        (kr == ffi::KERN_SUCCESS && pset != 0).then_some(pset)
+    })
 }
 
 fn uptime_secs() -> Option<u64> {
@@ -174,4 +220,23 @@ fn read_core_kinds() -> HashMap<u32, CoreKind> {
         }
     }
     kinds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_count_is_read_without_root() {
+        let threads = thread_count().expect("processor_set_statistics works for any user");
+        assert!(threads > 0, "a running system has threads");
+    }
+
+    #[test]
+    fn repeated_reads_reuse_the_cached_port() {
+        // Calling the sampler API many times must not fail once the port is cached.
+        for _ in 0..50 {
+            assert!(thread_count().is_some());
+        }
+    }
 }

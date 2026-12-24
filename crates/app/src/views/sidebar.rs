@@ -29,6 +29,7 @@ fn entry(
     let selected = page == current;
     let row = div()
         .id(label)
+        .debug_selector(|| format!("nav-{label}"))
         .px_3()
         .py_2()
         .rounded_sm()

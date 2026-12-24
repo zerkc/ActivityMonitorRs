@@ -138,8 +138,10 @@ fn card(info: CardInfo, selected: StatsCard, cx: &mut Context<Monitor>) -> State
     let is_selected = info.kind == selected;
     let accent = theme::color(info.accent);
     let kind = info.kind;
+    let id = info.id;
     div()
-        .id(info.id)
+        .id(id)
+        .debug_selector(move || id.to_owned())
         .w_full()
         .p_3()
         .flex()
@@ -230,7 +232,10 @@ fn core_block(title: &'static str, kind: CoreKind, m: &Monitor) -> Div {
             .unwrap_or_default();
         grid = grid.child(
             div()
+                // Quarter width, but never narrower than a label: narrow panes wrap to two columns
+                // instead of clipping "CPU 2  25%".
                 .w(relative(0.25))
+                .min_w(px(120.))
                 .p_1()
                 .flex()
                 .flex_col()

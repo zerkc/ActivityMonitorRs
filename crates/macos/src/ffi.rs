@@ -23,6 +23,14 @@ pub const kIOMainPortDefault: mach_port_t = 0;
 pub const kIORegistryIterateRecursively: IOOptionBits = 1;
 pub const KERN_SUCCESS: kern_return_t = 0;
 
+/// This host's port, looked up once and kept for the life of the process. `mach_host_self`
+/// adds a send right on every call, so calling it per tick would leak one reference per tick.
+pub fn host_port() -> mach_port_t {
+    static HOST: std::sync::OnceLock<mach_port_t> = std::sync::OnceLock::new();
+    // SAFETY: `mach_host_self` has no preconditions.
+    *HOST.get_or_init(|| unsafe { mach_host_self() })
+}
+
 /// `RTLD_DEFAULT` on Darwin is `(void *)-2`.
 pub const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
 
@@ -40,6 +48,15 @@ unsafe extern "C" {
     pub fn mach_host_self() -> mach_port_t;
     pub fn mach_timebase_info(info: *mut MachTimebase) -> kern_return_t;
     pub fn host_page_size(host: mach_port_t, out: *mut vm_size_t) -> kern_return_t;
+    // Processor sets. `processor_set_default` returns a new name-port send right per call.
+    pub fn processor_set_default(host: mach_port_t, default_set: *mut mach_port_t)
+    -> kern_return_t;
+    pub fn processor_set_statistics(
+        pset: mach_port_t,
+        flavor: c_int,
+        info_out: *mut c_int,
+        info_count: *mut u32,
+    ) -> kern_return_t;
 
     // libdispatch, used only to host the NetworkStatistics callbacks.
     pub fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void;

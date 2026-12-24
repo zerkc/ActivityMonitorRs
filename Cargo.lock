@@ -57,6 +57,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "monitor-core",
+ "monitor-macos",
 ]
 
 [[package]]

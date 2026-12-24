@@ -121,7 +121,7 @@ impl Sampler for MacSampler {
                 efficiency_temp_c: temps.efficiency,
                 performance_temp_c: temps.performance,
                 process_count,
-                thread_count: None,
+                thread_count: cpu::thread_count(),
                 uptime_secs: reading.uptime_secs,
             },
             None => CpuStats {

@@ -2,15 +2,19 @@
 
 pub mod chart;
 pub mod processes;
+pub mod scrollbar;
 pub mod sidebar;
 pub mod stats;
+
+#[cfg(test)]
+mod tests;
 
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use gpui::{
-    Context, FocusHandle, IntoElement, Render, ScrollHandle, Styled, Task, UniformListScrollHandle,
-    Window, actions, div, prelude::*,
+    App, Context, FocusHandle, IntoElement, KeyBinding, Render, ScrollHandle, Styled, Task,
+    UniformListScrollHandle, Window, actions, div, prelude::*,
 };
 use monitor_core::{Snapshot, SortColumn};
 
@@ -18,6 +22,14 @@ use crate::state::{Histories, Page, ProcessList, StatsCard};
 use crate::theme;
 
 actions!(activity_monitor, [Quit, CloseWindow]);
+
+/// Binds the window and app shortcuts. Shared by the app and the interaction tests.
+pub fn install_keybindings(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+    ]);
+}
 
 /// How often the UI checks for a new snapshot. Cheap: it only drains a channel.
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -30,6 +42,8 @@ pub struct Monitor {
     pub histories: Histories,
     pub list_scroll: UniformListScrollHandle,
     pub detail_scroll: ScrollHandle,
+    /// Distance from the thumb's top to the pointer while the scrollbar thumb is dragged.
+    pub scrollbar_grab: Option<f32>,
     focus: FocusHandle,
     _poll: Task<()>,
 }
@@ -73,6 +87,7 @@ impl Monitor {
             histories: Histories::new(),
             list_scroll: UniformListScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
+            scrollbar_grab: None,
             focus,
             _poll: poll,
         }
@@ -93,8 +108,9 @@ impl Monitor {
         cx.notify();
     }
 
-    pub fn toggle_group(&mut self, group: usize, cx: &mut Context<Self>) {
-        self.processes.toggle_group(group);
+    /// Expands or collapses a group by its stable key (see `ProcessGroup::key`).
+    pub fn toggle_group(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.processes.toggle_group(key);
         cx.notify();
     }
 }

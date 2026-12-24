@@ -260,8 +260,9 @@ fn load_api() -> Option<Api> {
         (!p.is_null()).then_some(p)
     };
     // SAFETY (all transmutes): each symbol is a C function with exactly the signature named by
-    // the target fn-pointer type, taken from the reverse-engineered NetworkStatistics ABI in
-    // `/tmp/amr-probe/n.m`, and `*mut c_void` and fn pointers have the same size.
+    // the target fn-pointer type. The signatures come from a standalone Objective-C probe of the
+    // private NetworkStatistics framework, which is not part of this repository. `*mut c_void`
+    // and fn pointers have the same size.
     unsafe {
         Some(Api {
             create: std::mem::transmute::<*mut c_void, CreateFn>(sym("NStatManagerCreate")?),

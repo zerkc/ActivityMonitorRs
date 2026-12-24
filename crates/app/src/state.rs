@@ -176,10 +176,11 @@ impl ProcessList {
         self.regroup(processes);
     }
 
-    /// Expands or collapses a group by its index in `groups()`.
-    /// Single-process groups are not expandable and are left alone.
-    pub fn toggle_group(&mut self, group: usize) {
-        let Some(g) = self.groups.get(group) else {
+    /// Expands or collapses the group with this stable key. Keys survive regrouping, while
+    /// indices into `groups()` do not, so a click always hits the group the user saw.
+    /// Unknown keys and single-process groups are left alone.
+    pub fn toggle_group(&mut self, key: &str) {
+        let Some(g) = self.groups.iter().find(|g| &*g.key == key) else {
             return;
         };
         if g.members.len() < 2 {
@@ -450,7 +451,8 @@ mod tests {
             .iter()
             .position(|g| g.members.len() == 2)
             .expect("brave group");
-        list.toggle_group(brave);
+        let brave_key = list.groups()[brave].key.clone();
+        list.toggle_group(&brave_key);
 
         let second = vec![
             process(10, "Brave", 999),
@@ -473,21 +475,50 @@ mod tests {
     fn toggling_twice_collapses_again_and_single_groups_ignore_toggle() {
         let mut list = ProcessList::new();
         list.regroup(&[process(10, "Brave", 100), process(11, "Brave", 50)]);
-        list.toggle_group(0);
+        let brave = list.groups()[0].key.clone();
+        list.toggle_group(&brave);
         assert_eq!(list.rows().len(), 4);
-        list.toggle_group(0);
+        list.toggle_group(&brave);
         assert_eq!(list.rows().len(), 2);
 
         list.regroup(&[process(10, "solo", 100)]);
-        list.toggle_group(0);
+        let solo = list.groups()[0].key.clone();
+        list.toggle_group(&solo);
         assert!(list.expanded.is_empty());
+    }
+
+    #[test]
+    fn toggle_follows_the_group_key_when_the_order_changes() {
+        let mut list = ProcessList::new();
+        list.regroup(&[
+            process(10, "Brave", 100),
+            process(11, "Brave", 50),
+            process(20, "tool", 10),
+        ]);
+        let brave = list
+            .groups()
+            .iter()
+            .find(|g| g.members.len() == 2)
+            .unwrap()
+            .key
+            .clone();
+        // Another group now has more memory, so Brave is no longer first.
+        list.regroup(&[
+            process(20, "tool", 900),
+            process(10, "Brave", 100),
+            process(11, "Brave", 50),
+        ]);
+        list.toggle_group(&brave);
+        assert!(list.expanded.contains(&brave));
+        assert_eq!(list.expanded.len(), 1);
     }
 
     #[test]
     fn expanded_keys_of_vanished_groups_are_evicted_and_return_collapsed() {
         let mut list = ProcessList::new();
         list.regroup(&[process(10, "Brave", 100), process(11, "Brave", 50)]);
-        list.toggle_group(0);
+        let brave = list.groups()[0].key.clone();
+        list.toggle_group(&brave);
         assert_eq!(list.expanded.len(), 1);
 
         list.regroup(&[process(20, "tool", 10)]);

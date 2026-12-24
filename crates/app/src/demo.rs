@@ -1,5 +1,6 @@
 //! Demo sampler: a fixed process population with values that vary each tick.
-//! Used until the macOS adapter is wired in (T4). Never reads the system.
+//! Compiled only for tests and the `capture_pages` example, never into the release binary.
+//! Never reads the system.
 
 use std::sync::Arc;
 

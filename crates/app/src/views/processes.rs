@@ -3,13 +3,15 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, Stateful, Styled, div,
-    prelude::*, px, uniform_list,
+    AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Stateful, Styled, UniformListScrollState, div,
+    point, prelude::*, px, uniform_list,
 };
 use monitor_core::format;
 use monitor_core::{GroupKind, ProcessGroup, SortColumn, Usage};
 
 use super::Monitor;
+use super::scrollbar;
 use crate::state::Row;
 use crate::theme;
 
@@ -39,7 +41,26 @@ pub fn render(monitor: &Monitor, cx: &mut Context<Monitor>) -> impl IntoElement 
         }),
     )
     .track_scroll(&monitor.list_scroll)
-    .flex_1();
+    .size_full();
+
+    // The thumb is an overlay on the list's right edge. Dragging is handled on the wrapper so the
+    // pointer may leave the thumb while still dragging.
+    let list_area = div()
+        .debug_selector(|| "process-list".into())
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(list)
+        .children(scrollbar_thumb(monitor, cx))
+        .on_mouse_move(cx.listener(drag_scrollbar))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this: &mut Monitor, _: &MouseUpEvent, _, cx| {
+                this.scrollbar_grab = None;
+                cx.notify();
+            }),
+        );
 
     div()
         .flex_1()
@@ -50,7 +71,69 @@ pub fn render(monitor: &Monitor, cx: &mut Context<Monitor>) -> impl IntoElement 
         .p_3()
         .child(totals_row(monitor))
         .child(header_row(monitor, cx))
-        .child(list)
+        .child(list_area)
+}
+
+/// Content height of the process list as laid out last frame, `0` before the first layout.
+fn content_height(state: &UniformListScrollState) -> f32 {
+    state
+        .last_item_size
+        .map_or(0., |size| f32::from(size.contents.height))
+}
+
+/// Overlay thumb of the list, or nothing when the list fits. Geometry comes from the scroll
+/// state of the last layout; the scroll offset is updated by wheel and drag events directly.
+fn scrollbar_thumb(monitor: &Monitor, cx: &mut Context<Monitor>) -> Option<Stateful<Div>> {
+    let state = monitor.list_scroll.0.borrow();
+    let base = &state.base_handle;
+    let bounds = base.bounds();
+    let viewport = f32::from(bounds.size.height);
+    let scrolled = -f32::from(base.offset().y);
+    let thumb = scrollbar::thumb_geometry(viewport, viewport, content_height(&state), scrolled)?;
+    let thumb_top = bounds.origin.y + px(thumb.top);
+    Some(
+        div()
+            .id("process-scrollbar-thumb")
+            .absolute()
+            .top(px(thumb.top))
+            .right_0()
+            .w(px(scrollbar::THUMB_WIDTH))
+            .h(px(thumb.len))
+            .rounded_sm()
+            .bg(theme::color(theme::SCROLLBAR_THUMB))
+            .hover(|s| s.bg(theme::color(theme::SCROLLBAR_THUMB_HOVER)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this: &mut Monitor, ev: &MouseDownEvent, _, cx| {
+                    this.scrollbar_grab = Some(f32::from(ev.position.y - thumb_top));
+                    cx.notify();
+                }),
+            ),
+    )
+}
+
+/// Moves the list while the thumb is dragged, keeping the grabbed point under the pointer.
+fn drag_scrollbar(
+    this: &mut Monitor,
+    ev: &MouseMoveEvent,
+    _: &mut gpui::Window,
+    cx: &mut Context<Monitor>,
+) {
+    let Some(grab) = this.scrollbar_grab else {
+        return;
+    };
+    if !ev.dragging() {
+        this.scrollbar_grab = None;
+        return;
+    }
+    let base = this.list_scroll.0.borrow().base_handle.clone();
+    let bounds = base.bounds();
+    let viewport = f32::from(bounds.size.height);
+    let content = content_height(&this.list_scroll.0.borrow());
+    let top = f32::from(ev.position.y - bounds.origin.y) - grab;
+    let scrolled = scrollbar::scrolled_for_top(viewport, viewport, content, top);
+    base.set_offset(point(px(0.), px(-scrolled)));
+    cx.notify();
 }
 
 /// Overall usage above each metric column, as Windows shows it.
@@ -69,6 +152,7 @@ fn totals_row(monitor: &Monitor) -> Div {
         .flex()
         .items_end()
         .h(px(40.))
+        .px_2()
         .text_color(theme::color(theme::TEXT_DIM))
         .child(div().flex_1().min_w_0())
         .child(total_cell(
@@ -140,6 +224,7 @@ fn column_label(
     };
     let cell = div()
         .id(label)
+        .debug_selector(|| format!("sort-{label}"))
         .h_full()
         .flex()
         .items_center()
@@ -151,7 +236,7 @@ fn column_label(
         }));
     match width {
         Some(w) => cell.w(px(w)).flex_none().justify_end().pr_2(),
-        None => cell.px_2(),
+        None => cell,
     }
 }
 
@@ -193,9 +278,11 @@ fn row(monitor: &Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElement {
             };
             let el = data_row(ix, 0., chevron, label, g.usage);
             if expandable {
+                // Toggle by key: the group index may change before the click arrives.
+                let key = g.key.clone();
                 el.cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.toggle_group(group, cx);
+                        this.toggle_group(&key, cx);
                     }))
                     .into_any_element()
             } else {
@@ -222,6 +309,7 @@ fn data_row(
         .w_full()
         .flex()
         .items_center()
+        .px_2()
         .hover(|s| s.bg(theme::color(theme::HOVER_BG)))
         .child(
             div()
