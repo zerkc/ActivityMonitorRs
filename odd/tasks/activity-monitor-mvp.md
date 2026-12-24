@@ -96,7 +96,7 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 - [x] T1 Workspace scaffold and `monitor-core` with tests. Route: delegated (new crate, >20 lines, TDD). Commit a1291a9.
 - [x] T2 `monitor-macos` collectors. Route: delegated (FFI, >20 lines). Depends on T1. Commit 483fad2. Worker timed out before reporting; verified by the parent.
 - [x] T3 `activity-monitor` UI against a demo sampler. Route: delegated (multi-file). Depends on T1; parallel with T2. Commit cd15f80.
-- [ ] T4 Wire `MacSampler`, cross-check values against system tools, measure footprint and CPU, tune. Depends on T2, T3. Route: delegated (multi-file). Includes 64-bit interface counters, thread count, scrollbar, interaction tests, README.
+- [x] T4 Wire `MacSampler`, cross-check values against system tools, measure footprint and CPU, tune. Depends on T2, T3. Route: delegated (multi-file). Includes 64-bit interface counters, thread count, scrollbar, interaction tests, README. Commit ce65699.
 - [ ] T5 Icons (requested by the user on 2026-12-24). Route: delegated (multi-file). Depends on T4.
   - Real app icon on each group row, and on member rows whose own bundle has one; a neutral generic icon for processes without a bundle. Small icons for the Processes and Stats sidebar entries.
   - Source: `NSWorkspace.iconForFile` on the bundle, drawn to 32x32 BGRA. Load lazily for visible rows, off the UI thread, cached by bundle path, evicted (including `drop_image`) when the group disappears.
@@ -115,7 +115,9 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 - T2: 32 tests pass, clippy and fmt clean. `yes` load reads 12.4% (expected 12.5%); `curl --limit-rate 3M` reads 2.9 MB/s on the curl process; swap matches `sysctl`; sampler footprint stable at 5.5 MB from 12 s to 67 s; `sample()` takes 42-50 ms, 0.8% CPU.
 - T2 defect found: `NET_RT_IFLIST2` totals are truncated to 32 bits without Apple's entitlement (3.9 GB vs 34.2 GB in `netstat`). `IFMIB_IFDATA` matches `netstat` exactly. Fix is in T4.
 - T3: 16 tests pass, clippy and fmt clean. Offscreen renders reviewed for all five pages. RED was not observed before implementation for the state module.
+- T4: 97 tests pass (core 31, app 30, macos 36), clippy and fmt clean. Release binary with real data: 59 MB footprint at 30 s and at 90 s on Processes, 56 MB on Stats; 1.9% of one core. Network totals match `netstat` (32.3 GiB). Thread count 3733-3998, consistent with `top`. Per-process network rechecked: `claude` 66 of 75 KB/s total.
+- Not verified by a test: scrollbar drag. Real-window screenshots are blocked by the missing screen-recording permission; captures are offscreen renders.
 
 ## Next step
 
-T4, then T5.
+T5.
