@@ -93,7 +93,7 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 
 ## Tasks
 
-- [ ] T1 Workspace scaffold and `monitor-core` with tests. Route: delegated (new crate, >20 lines, TDD).
+- [x] T1 Workspace scaffold and `monitor-core` with tests. Route: delegated (new crate, >20 lines, TDD). Commit a1291a9.
 - [ ] T2 `monitor-macos` collectors. Route: delegated (FFI, >20 lines). Depends on T1.
 - [ ] T3 `activity-monitor` UI against a demo sampler. Route: delegated (multi-file). Depends on T1; parallel with T2.
 - [ ] T4 Wire `MacSampler`, cross-check values against system tools, measure footprint and CPU, tune. Depends on T2, T3.
@@ -107,8 +107,8 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 
 ## Verification evidence
 
-Pending.
+- T1: 31 tests pass (RED observed first), clippy and fmt clean.
 
 ## Next step
 
-T1.
+T2 and T3 in parallel, then T4.
