@@ -18,6 +18,7 @@ use gpui::{
 };
 use monitor_core::{Snapshot, SortColumn};
 
+use crate::icons::{self, Icons};
 use crate::state::{Histories, Page, ProcessList, StatsCard};
 use crate::theme;
 
@@ -39,6 +40,7 @@ pub struct Monitor {
     pub card: StatsCard,
     pub snapshot: Snapshot,
     pub processes: ProcessList,
+    pub icons: Icons,
     pub histories: Histories,
     pub list_scroll: UniformListScrollHandle,
     pub detail_scroll: ScrollHandle,
@@ -53,13 +55,15 @@ impl Monitor {
         samples: Receiver<Snapshot>,
         page: Page,
         card: StatsCard,
+        icons: Icons,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
 
-        // Drain to the newest snapshot and apply it. Renders only when one arrives.
+        // Each tick: apply the newest snapshot, then the icons loaded since the last tick. Icons
+        // arrive in one batch, so they cause at most one extra redraw per tick.
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -67,11 +71,17 @@ impl Monitor {
                 while let Ok(snapshot) = samples.try_recv() {
                     latest = Some(snapshot);
                 }
-                if let Some(snapshot) = latest
-                    && this
-                        .update(cx, |monitor, cx| monitor.apply(snapshot, cx))
-                        .is_err()
-                {
+                let alive = this
+                    .update(cx, |monitor, cx| {
+                        if let Some(snapshot) = latest {
+                            monitor.apply(snapshot, cx);
+                        }
+                        if monitor.icons.drain() {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
                     break;
                 }
             }
@@ -84,6 +94,7 @@ impl Monitor {
             card,
             snapshot: Snapshot::default(),
             processes,
+            icons,
             histories: Histories::new(),
             list_scroll: UniformListScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
@@ -93,10 +104,18 @@ impl Monitor {
         }
     }
 
-    /// Applies a snapshot: regroups processes and pushes histories.
+    /// Applies a snapshot: regroups processes, pushes histories and evicts icons of bundles that
+    /// left the snapshot. Evicted images are released from the GPU atlas.
     pub fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         self.processes.regroup(&snapshot.processes);
         self.histories.push(&snapshot);
+        let dropped = {
+            let keep = icons::wanted_bundles(self.processes.groups(), &snapshot.processes);
+            self.icons.retain(&keep)
+        };
+        for image in dropped {
+            cx.drop_image(image, None);
+        }
         self.snapshot = snapshot;
         cx.notify();
     }

@@ -8,6 +8,8 @@ monitor-core = { path = "../core" }
 monitor-macos = { path = "../macos" }
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+# Same `image` as GPUI uses, for `image::Frame` in `RenderImage`. GPUI does not re-export it.
+image = { version = "0.25", default-features = false }
 
 [dev-dependencies]
 # Offscreen rendering for the ignored `capture_pages` test only. Not in the release build.

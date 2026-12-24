@@ -15,6 +15,8 @@
 
 #[path = "../src/demo.rs"]
 mod demo;
+#[path = "../src/icons.rs"]
+mod icons;
 #[path = "../src/state.rs"]
 mod state;
 #[path = "../src/theme.rs"]
@@ -23,12 +25,13 @@ mod theme;
 mod views;
 
 use std::io::Write;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use gpui::{AnyWindowHandle, AppContext as _, VisualTestAppContext, WindowHandle, px, size};
+use icons::{Icons, Loader};
 use monitor_core::{GroupKind, Sampler, Snapshot};
-use monitor_macos::MacSampler;
+use monitor_macos::{IconBitmap, MacSampler};
 use state::{Page, StatsCard};
 use views::Monitor;
 
@@ -58,7 +61,7 @@ fn demo_captures(cx: &mut VisualTestAppContext, dir: &str) {
     // A full minute of demo ticks so every chart is populated.
     let mut demo = demo::DemoSampler::new();
     let snapshots: Vec<_> = (0..state::HISTORY_LEN).map(|_| demo.sample()).collect();
-    let (handle, any) = open(cx, size(px(1000.), px(700.)));
+    let (handle, any) = open(cx, size(px(1000.), px(700.)), fake_loader());
 
     handle
         .update(cx, |monitor, _, cx| {
@@ -88,7 +91,11 @@ fn demo_captures(cx: &mut VisualTestAppContext, dir: &str) {
 fn live_captures(cx: &mut VisualTestAppContext, dir: &str) {
     let mut sampler = MacSampler::new();
     let mut samples: Vec<Snapshot> = Vec::with_capacity(LIVE_SAMPLES);
-    let (handle, any) = open(cx, size(px(1000.), px(700.)));
+    let (handle, any) = open(
+        cx,
+        size(px(1000.), px(700.)),
+        Arc::new(monitor_macos::load_icon),
+    );
     for i in 0..LIVE_SAMPLES {
         let snapshot = sampler.sample();
         handle
@@ -125,7 +132,11 @@ fn live_captures(cx: &mut VisualTestAppContext, dir: &str) {
     set_page(cx, handle, Page::Stats, StatsCard::Cpu);
     shoot(cx, any, dir, "live-stats-cpu");
 
-    let (small, small_any) = open(cx, size(px(760.), px(480.)));
+    let (small, small_any) = open(
+        cx,
+        size(px(760.), px(480.)),
+        Arc::new(monitor_macos::load_icon),
+    );
     // Every sample, so the sparklines have the same history as the large window.
     for snapshot in samples {
         small
@@ -138,16 +149,38 @@ fn live_captures(cx: &mut VisualTestAppContext, dir: &str) {
     shoot(cx, small_any, dir, "small-stats-cpu");
 }
 
+/// Stand-in for the macOS loader in the demo captures: one solid colour per bundle path.
+fn fake_loader() -> Loader {
+    Arc::new(|path: &str, size_px: u32| {
+        let hash = path
+            .bytes()
+            .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+        let pixel = [
+            hash as u8 | 0x40,
+            (hash >> 8) as u8 | 0x40,
+            (hash >> 16) as u8 | 0x40,
+            255,
+        ];
+        Some(IconBitmap {
+            width: size_px,
+            height: size_px,
+            bgra: pixel.repeat((size_px * size_px) as usize),
+        })
+    })
+}
+
 fn open(
     cx: &mut VisualTestAppContext,
     window_size: gpui::Size<gpui::Pixels>,
+    loader: Loader,
 ) -> (WindowHandle<Monitor>, AnyWindowHandle) {
     // The poll task only needs a receiver; snapshots are applied directly by the captures.
     let (tx, rx) = mpsc::sync_channel(1);
     drop(tx);
     let handle = cx
         .open_offscreen_window(window_size, move |window, cx| {
-            cx.new(|cx| Monitor::new(rx, Page::Processes, StatsCard::Cpu, window, cx))
+            let icons = Icons::spawn(loader);
+            cx.new(|cx| Monitor::new(rx, Page::Processes, StatsCard::Cpu, icons, window, cx))
         })
         .expect("open offscreen window");
     (handle, handle.into())
@@ -170,14 +203,47 @@ fn set_page(
 
 /// Renders the window's current state and writes it as `<dir>/<name>.bmp`.
 fn shoot(cx: &mut VisualTestAppContext, any: AnyWindowHandle, dir: &str, name: &str) {
-    cx.update_window(any, |_, window, _| window.refresh())
-        .expect("refresh");
-    cx.advance_clock(Duration::from_millis(50));
-    cx.run_until_parked();
+    draw(cx, any);
+    settle_icons(cx, any);
+    draw(cx, any);
     let image = cx.capture_screenshot(any).expect("capture");
     let path = format!("{dir}/{name}.bmp");
     write_bmp(&path, image.width(), image.height(), image.as_raw());
     println!("wrote {path}");
+}
+
+fn draw(cx: &mut VisualTestAppContext, any: AnyWindowHandle) {
+    cx.update_window(any, |_, window, _| window.refresh())
+        .expect("refresh");
+    cx.advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+}
+
+/// Offscreen windows have no poll task, so applies the icon worker's results here: until every
+/// requested icon has loaded (or 15 s have passed), redrawing whenever one arrives.
+fn settle_icons(cx: &mut VisualTestAppContext, any: AnyWindowHandle) {
+    let Some(handle) = any.downcast::<Monitor>() else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        let (changed, pending) = handle
+            .update(cx, |monitor, _, cx| {
+                let changed = monitor.icons.drain();
+                if changed {
+                    cx.notify();
+                }
+                (changed, monitor.icons.pending())
+            })
+            .expect("drain icons");
+        if changed {
+            draw(cx, any);
+        }
+        if pending == 0 || std::time::Instant::now() > deadline {
+            break;
+        }
+    }
 }
 
 /// Writes a top-down 32-bit BMP; `sips -s format png` converts it on macOS.

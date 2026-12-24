@@ -5,6 +5,7 @@
 
 use std::time::Instant;
 
+pub use icons::{IconBitmap, load_icon};
 pub use monitor_core::Sampler;
 use monitor_core::{CpuStats, GpuStats, NetworkStats, ProcessSample, Snapshot, Usage};
 
@@ -14,6 +15,7 @@ mod cf;
 mod cpu;
 mod ffi;
 mod gpu;
+mod icons;
 mod iokit;
 mod ledger;
 mod memory;

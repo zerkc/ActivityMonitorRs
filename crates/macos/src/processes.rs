@@ -10,12 +10,13 @@ use core_foundation::base::{CFType, TCFType};
 use core_foundation::string::CFString;
 use core_foundation::url::CFURL;
 
-use crate::apps::{innermost_bundle, is_regular_app};
+use crate::apps::is_regular_app;
 use crate::cache::{StartTime, needs_refresh, retain_live};
 use crate::cf::{as_bool, as_string, wrap_create};
 use crate::ffi::{self, ResponsibleForPid};
 use crate::ps::{self, PsRow};
 use crate::rates::{counter_delta, cpu_percent, ticks_to_ns};
+use monitor_core::bundle::innermost_bundle;
 
 const PATH_BUF_LEN: usize = 4096;
 

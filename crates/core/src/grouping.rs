@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::bundle::outermost_bundle;
 use crate::model::{ProcessSample, Usage};
 
 /// Whether a group is shown under "Apps" or "Background processes".
@@ -113,17 +114,11 @@ fn add_usage(acc: Usage, next: Usage) -> Usage {
     }
 }
 
-/// Returns the path prefix ending at the outermost `*.app` component.
-pub(crate) fn outermost_bundle(path: &str) -> Option<&str> {
-    let mut start = 0;
-    for component in path.split('/') {
-        let end = start + component.len();
-        if component.len() > ".app".len() && component.ends_with(".app") {
-            return Some(&path[..end]);
-        }
-        start = end + 1;
+impl ProcessGroup {
+    /// Bundle that represents the group; `None` for groups without a bundle.
+    pub fn bundle(&self) -> Option<&str> {
+        self.key.strip_prefix("app:")
     }
-    None
 }
 
 #[cfg(test)]
@@ -367,6 +362,22 @@ mod tests {
         let first = [main.clone(), helper.clone(), daemon.clone()];
         let reversed = [daemon, helper, main];
         assert_eq!(by_key(&first), by_key(&reversed));
+    }
+
+    #[test]
+    fn bundle_group_reports_its_bundle_and_exe_group_has_none() {
+        let mut main = proc(100, "Brave Browser", Some(BRAVE_MAIN));
+        main.is_app = true;
+        let groups = group_processes(&[
+            main,
+            proc(200, "Brave Browser Helper", Some(BRAVE_HELPER)),
+            proc(300, "yes", Some("/usr/bin/yes")),
+        ]);
+        assert_eq!(
+            find(&groups, "app:/Applications/Brave Browser.app").bundle(),
+            Some("/Applications/Brave Browser.app")
+        );
+        assert_eq!(find(&groups, "exe:/usr/bin/yes").bundle(), None);
     }
 
     #[test]

@@ -3,15 +3,17 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, MouseButton,
+    AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, ImageSource, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Stateful, Styled, UniformListScrollState, div,
-    point, prelude::*, px, uniform_list,
+    img, point, prelude::*, px, uniform_list,
 };
+use monitor_core::bundle::process_bundle;
 use monitor_core::format;
 use monitor_core::{GroupKind, ProcessGroup, SortColumn, Usage};
 
 use super::Monitor;
 use super::scrollbar;
+use crate::icons::{IconState, Icons};
 use crate::state::Row;
 use crate::theme;
 
@@ -22,6 +24,9 @@ const CPU_W: f32 = 84.;
 const MEMORY_W: f32 = 112.;
 const GPU_W: f32 = 84.;
 const NETWORK_W: f32 = 124.;
+/// Row icons are 16 pt; the slot is the same width whether it holds an icon or the placeholder.
+const ICON_SIZE: f32 = 16.;
+const ICON_GAP: f32 = 6.;
 
 /// Values at which each heat-map tint reaches full strength.
 const HEAT_CPU_FULL: f64 = 20.0;
@@ -240,7 +245,7 @@ fn column_label(
     }
 }
 
-fn row(monitor: &Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElement {
+fn row(monitor: &mut Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElement {
     match monitor.processes.rows()[ix] {
         Row::SectionHeader { kind, count } => {
             let label = match kind {
@@ -266,17 +271,19 @@ fn row(monitor: &Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElement {
         } => {
             let g: &ProcessGroup = &monitor.processes.groups()[group];
             let members = g.members.len();
-            let label = if members > 1 {
-                format!("{} ({members})", g.name)
+            // Only the name shrinks in a narrow window; the member count stays visible.
+            let count = if members > 1 {
+                format!(" ({members})")
             } else {
-                g.name.to_string()
+                String::new()
             };
             let chevron = match (expandable, expanded) {
                 (false, _) => "",
                 (true, true) => "▾",
                 (true, false) => "▸",
             };
-            let el = data_row(ix, 0., chevron, label, g.usage);
+            let icon = icon_slot(&mut monitor.icons, g.bundle());
+            let el = data_row(ix, 0., chevron, icon, g.name.to_string(), count, g.usage);
             if expandable {
                 // Toggle by key: the group index may change before the click arrives.
                 let key = g.key.clone();
@@ -291,16 +298,66 @@ fn row(monitor: &Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElement {
         }
         Row::Process { process } => {
             let p = &monitor.snapshot.processes[process];
-            data_row(ix, INDENT, "", p.name.to_string(), p.usage).into_any_element()
+            let icon = icon_slot(&mut monitor.icons, process_bundle(p));
+            data_row(
+                ix,
+                INDENT,
+                "",
+                icon,
+                p.name.to_string(),
+                String::new(),
+                p.usage,
+            )
+            .into_any_element()
         }
     }
 }
 
+/// Fixed-width slot for a row icon. It holds the app icon when it is ready, and the neutral
+/// placeholder otherwise (no bundle, still loading, or missing), so text never moves.
+fn icon_slot(icons: &mut Icons, bundle: Option<&str>) -> Div {
+    let slot = div()
+        .w(px(ICON_SIZE))
+        .h(px(ICON_SIZE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .mr(px(ICON_GAP));
+    let ready = bundle.and_then(|path| {
+        icons.request(path);
+        match icons.state(path) {
+            Some(IconState::Ready(image)) => Some(image.clone()),
+            _ => None,
+        }
+    });
+    match ready {
+        Some(image) => slot.child(
+            img(ImageSource::Render(image))
+                .size(px(ICON_SIZE))
+                .flex_none(),
+        ),
+        None => slot.child(placeholder()),
+    }
+}
+
+/// The neutral icon for processes without a bundle, and while a bundle's icon is not ready.
+fn placeholder() -> Div {
+    div()
+        .size(px(12.))
+        .rounded_sm()
+        .border_1()
+        .border_color(theme::color(theme::TEXT_DIM))
+}
+
+/// One table row. `name` may shrink with an ellipsis; `suffix` (the member count) never does.
 fn data_row(
     ix: usize,
     indent: f32,
     chevron: &'static str,
-    label: String,
+    icon: Div,
+    name: String,
+    suffix: String,
     usage: Usage,
 ) -> Stateful<Div> {
     div()
@@ -325,7 +382,9 @@ fn data_row(
                         .text_color(theme::color(theme::TEXT_DIM))
                         .child(chevron),
                 )
-                .child(div().min_w_0().truncate().child(label)),
+                .child(icon)
+                .child(div().min_w_0().truncate().child(name))
+                .child(div().flex_none().child(suffix)),
         )
         .child(metric(
             format::percent(usage.cpu_percent),

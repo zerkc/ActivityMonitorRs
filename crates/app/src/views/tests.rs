@@ -1,7 +1,7 @@
 //! Interaction tests on the real views, driven by GPUI's simulated input. Elements are found
 //! through their debug selectors, and clicks are delivered at the element's rendered bounds.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use gpui::{
     AppContext as _, Entity, Modifiers, TestAppContext, VisualContext as _, VisualTestContext, px,
@@ -10,6 +10,7 @@ use monitor_core::{Sampler, SortColumn};
 
 use super::Monitor;
 use crate::demo::DemoSampler;
+use crate::icons::Icons;
 use crate::state::{Page, ProcessList, Row, StatsCard};
 
 /// Height of one row of the process list, as laid out in `processes::ROW_HEIGHT`.
@@ -26,11 +27,16 @@ fn open(
     let (tx, rx) = mpsc::sync_channel(1);
     std::mem::forget(tx);
     let (monitor, cx) =
-        cx.add_window_view(move |window, cx| Monitor::new(rx, page, card, window, cx));
+        cx.add_window_view(move |window, cx| Monitor::new(rx, page, card, no_icons(), window, cx));
     let snapshot = DemoSampler::new().sample();
     monitor.update(cx, |m, cx| m.apply(snapshot, cx));
     cx.run_until_parked();
     (monitor, cx)
+}
+
+/// Icons that never load: every bundle shows the placeholder, so no real macOS call is made.
+fn no_icons() -> Icons {
+    Icons::spawn(Arc::new(|_, _| None))
 }
 
 /// Clicks the centre of the element with `selector`, then lets the frame settle.

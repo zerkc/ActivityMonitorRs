@@ -16,12 +16,19 @@ pub fn render(monitor: &Monitor, cx: &mut Context<Monitor>) -> impl IntoElement 
         .gap_1()
         .p_2()
         .bg(theme::color(theme::SIDEBAR_BG))
-        .child(entry("Processes", Page::Processes, monitor.page, cx))
-        .child(entry("Stats", Page::Stats, monitor.page, cx))
+        .child(entry(
+            "Processes",
+            processes_icon(),
+            Page::Processes,
+            monitor.page,
+            cx,
+        ))
+        .child(entry("Stats", stats_icon(), Page::Stats, monitor.page, cx))
 }
 
 fn entry(
     label: &'static str,
+    icon: Div,
     page: Page,
     current: Page,
     cx: &mut Context<Monitor>,
@@ -34,7 +41,11 @@ fn entry(
         .py_2()
         .rounded_sm()
         .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap_2()
         .text_color(theme::color(theme::TEXT))
+        .child(icon)
         .child(label)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.page = page;
@@ -45,4 +56,46 @@ fn entry(
     } else {
         row.hover(|s| s.bg(theme::color(theme::HOVER_BG)))
     }
+}
+
+/// Three text lines: the process list.
+fn processes_icon() -> Div {
+    div()
+        .size(px(14.))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .child(line(14.))
+        .child(line(14.))
+        .child(line(9.))
+}
+
+/// Three bars of rising height: the statistics.
+fn stats_icon() -> Div {
+    div()
+        .size(px(14.))
+        .flex_none()
+        .flex()
+        .items_end()
+        .justify_between()
+        .child(bar(6.))
+        .child(bar(10.))
+        .child(bar(14.))
+}
+
+fn line(width: f32) -> Div {
+    div()
+        .w(px(width))
+        .h(px(2.))
+        .rounded_sm()
+        .bg(theme::color(theme::TEXT))
+}
+
+fn bar(height: f32) -> Div {
+    div()
+        .w(px(3.))
+        .h(px(height))
+        .rounded_sm()
+        .bg(theme::color(theme::TEXT))
 }

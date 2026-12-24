@@ -5,10 +5,13 @@
 
 #[cfg(test)]
 mod demo;
+mod icons;
 mod sampling;
 mod state;
 mod theme;
 mod views;
+
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
@@ -45,6 +48,9 @@ fn main() {
             sampling::SAMPLE_INTERVAL,
         );
 
+        // Icons load on their own worker thread through the real macOS loader.
+        let icons = icons::Icons::spawn(Arc::new(monitor_macos::load_icon));
+
         let bounds = Bounds::centered(None, size(px(1000.), px(700.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -56,7 +62,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Monitor::new(samples, page, card, window, cx))
+            cx.new(|cx| Monitor::new(samples, page, card, icons, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);
