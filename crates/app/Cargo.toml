@@ -1,0 +1,7 @@
+[package]
+name = "activity-monitor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+monitor-core = { path = "../core" }
