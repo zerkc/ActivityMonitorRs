@@ -97,6 +97,10 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 - [x] T2 `monitor-macos` collectors. Route: delegated (FFI, >20 lines). Depends on T1. Commit 483fad2. Worker timed out before reporting; verified by the parent.
 - [x] T3 `activity-monitor` UI against a demo sampler. Route: delegated (multi-file). Depends on T1; parallel with T2. Commit cd15f80.
 - [ ] T4 Wire `MacSampler`, cross-check values against system tools, measure footprint and CPU, tune. Depends on T2, T3. Route: delegated (multi-file). Includes 64-bit interface counters, thread count, scrollbar, interaction tests, README.
+- [ ] T5 Icons (requested by the user on 2026-12-24). Route: delegated (multi-file). Depends on T4.
+  - Real app icon on each group row, and on member rows whose own bundle has one; a neutral generic icon for processes without a bundle. Small icons for the Processes and Stats sidebar entries.
+  - Source: `NSWorkspace.iconForFile` on the bundle, drawn to 32x32 BGRA. Load lazily for visible rows, off the UI thread, cached by bundle path, evicted (including `drop_image`) when the group disappears.
+  - Measured with a probe over 55 installed apps: 4 KB per icon, about 8 ms each, +3 MB footprint for all 55.
 
 ## Acceptance criteria
 
@@ -114,4 +118,4 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 
 ## Next step
 
-T4.
+T4, then T5.
