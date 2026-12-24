@@ -1,0 +1,114 @@
+# Activity Monitor MVP
+
+## Objective
+
+A Windows-Task-Manager-style, view-only system monitor for macOS, written in Rust with GPUI, with a low memory footprint.
+
+## Problem and why
+
+macOS Activity Monitor does not group processes per app (e.g. "Brave 5 GB" expanding into its renderers) and splits system stats across tabs. The user wants the Windows Task Manager experience.
+
+## Authorized scope
+
+- Left sidebar with exactly two sections: **Processes** and **Stats**.
+- **Processes**: full process list grouped like Windows ("Apps" / "Background processes"), expandable groups, columns Name, CPU, Memory, GPU, Network. Sortable columns.
+- **Stats**: Windows "Performance" layout: selectable cards with sparklines (CPU, Memory, Network, GPU) and a detail pane.
+  - CPU: total, every core separated by Efficiency / Performance cluster with its usage, temperature.
+  - Memory: usage breakdown and swap.
+  - Network: receive / send throughput.
+  - GPU: usage, memory, temperature.
+- Out of scope: killing processes or any other mutation of the system, disk stats, settings, packaging/signing.
+
+## Constraints
+
+- No root, no privileged helper, no child process per tick except the `/bin/ps` fallback below.
+- Unavailable metrics are `None` and render as `—`. Never invent a value.
+- Memory: empty GPUI 1000x700 window measured at 51 MB footprint. Target: total <= 100 MB footprint with ~600 processes.
+- UI copy, code and docs in English.
+- GPUI 0.3.0 from crates.io with `gpui_platform` 0.3.0 and feature `runtime_shaders` (the Metal Toolchain is not installed on this machine).
+
+## Verified platform facts (Apple M2, macOS 27.2, 2026-12-24)
+
+| Metric | Source | Evidence |
+|---|---|---|
+| Per-process CPU, memory (own processes) | `proc_pid_rusage(RUSAGE_INFO_V4)`, `ri_phys_footprint` | 397 of 607 pids OK |
+| Same, other users' processes | EPERM for 210 pids; fall back to one setuid `/bin/ps -axo pid=,rss=,time=` per tick | `ps` returned root processes |
+| Per-process GPU | IORegistry, children of `IOAccelerator`: `IOUserClientCreator` = "pid N, name", `AppUsage[].accumulatedGPUTime` (ns, cumulative) | readable without root |
+| Per-process network | private `NetworkStatistics.framework` (`NStatManager*`), in process | 124 sources queried in 6 ms; `nettop` one-shot takes 5 s, so do not use it |
+| GPU total | `IOAccelerator` `PerformanceStatistics`: `Device Utilization %`, `Renderer Utilization %`, `Tiler Utilization %`, `In use system memory`, `Alloc system memory`; `model`, `gpu-core-count` | readable |
+| Temperatures | AppleSMC user client, `flt ` keys: `Te*` efficiency cores, `Tp*` performance cores, `Tg*` GPU | 39 keys read without root |
+| Core type | IODeviceTree `cpus/cpuN`: `logical-cpu-id`, `cluster-type` "E"/"P" | cpu0-3 = E, cpu4-7 = P |
+| Swap | sysctl `vm.swapusage` | readable |
+
+Working C / Objective-C probes: `/tmp/amr-probe/{t.c,n.m,s.c}` (temporary); minimal GPUI app: `/tmp/amr-probe/g`.
+
+## Architecture
+
+Cargo workspace, dependencies point inwards:
+
+- `crates/core` (`monitor-core`): pure domain. Snapshot types, `Sampler` port, grouping, sorting, history ring buffer, formatting. No FFI, no GPUI, no dependencies.
+- `crates/macos` (`monitor-macos`): `MacSampler` adapter implementing `Sampler`. All `unsafe` lives here.
+- `crates/app` (`activity-monitor`): GPUI UI. Samples on one background thread, publishes `Snapshot`s to the UI.
+
+### Contract (`monitor-core`)
+
+```rust
+pub trait Sampler: Send { fn sample(&mut self) -> Snapshot; }
+
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot { pub processes: Vec<ProcessSample>, pub cpu: CpuStats, pub memory: MemoryStats, pub network: NetworkStats, pub gpu: Option<GpuStats> }
+
+#[derive(Clone, Debug)]
+pub struct ProcessSample {
+    pub pid: i32, pub parent_pid: i32,
+    pub responsible_pid: Option<i32>,   // process macOS holds responsible (e.g. Safari for WebContent)
+    pub name: Arc<str>, pub exe: Option<Arc<str>>,
+    pub is_app: bool,                   // regular GUI app (Dock-visible)
+    pub usage: Usage,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub cpu_percent: Option<f32>,       // 0..=100 of the WHOLE machine, as Windows does
+    pub memory_bytes: Option<u64>,
+    pub gpu_percent: Option<f32>,       // 0..=100
+    pub net_rx_bps: Option<f64>, pub net_tx_bps: Option<f64>, // BYTES per second
+}
+pub enum CoreKind { Efficiency, Performance, Unknown }
+pub struct CoreStats { pub id: u32, pub kind: CoreKind, pub usage_percent: f32 }
+pub struct CpuStats { pub brand: Arc<str>, pub total_percent: f32, pub cores: Vec<CoreStats>, pub efficiency_temp_c: Option<f32>, pub performance_temp_c: Option<f32>, pub process_count: u32, pub thread_count: Option<u32>, pub uptime_secs: u64 }
+pub struct MemoryStats { pub total: u64, pub used: u64, pub app: u64, pub wired: u64, pub compressed: u64, pub cached: u64, pub swap_used: u64, pub swap_total: u64 }
+pub struct NetworkStats { pub interface: Option<Arc<str>>, pub display_name: Option<Arc<str>>, pub ipv4: Option<Arc<str>>, pub rx_bps: f64, pub tx_bps: f64, pub rx_total: u64, pub tx_total: u64 }
+pub struct GpuStats { pub name: Arc<str>, pub core_count: Option<u32>, pub usage_percent: f32, pub renderer_percent: Option<f32>, pub tiler_percent: Option<f32>, pub memory_used: Option<u64>, pub memory_allocated: Option<u64>, pub temp_c: Option<f32> }
+```
+
+Every metric struct is `Clone + Debug + Default` (`CoreStats` needs no `Default`).
+
+Grouping rules, first match wins:
+
+1. Outermost `*.app` bundle in the process's own `exe` path.
+2. Outermost `*.app` bundle of the `responsible_pid` process.
+3. Same `exe` path; without `exe`, same `name`.
+
+A group is an "App" when any member has `is_app`; otherwise "Background". A bundle group is named after the bundle without `.app`. Group usage sums members; a sum is `None` only when every member is `None`.
+
+## Tasks
+
+- [ ] T1 Workspace scaffold and `monitor-core` with tests. Route: delegated (new crate, >20 lines, TDD).
+- [ ] T2 `monitor-macos` collectors. Route: delegated (FFI, >20 lines). Depends on T1.
+- [ ] T3 `activity-monitor` UI against a demo sampler. Route: delegated (multi-file). Depends on T1; parallel with T2.
+- [ ] T4 Wire `MacSampler`, cross-check values against system tools, measure footprint and CPU, tune. Depends on T2, T3.
+
+## Acceptance criteria
+
+- Brave (or any multi-process app) appears as one group whose memory is the sum of its helpers, and expands into them.
+- Cores are listed under the correct cluster; a synthetic load is visible in the right columns.
+- Totals are consistent with `top`, `vm_stat`, `sysctl vm.swapusage`, `netstat -ib`.
+- `cargo test`, `cargo clippy -- -D warnings`, `cargo fmt --check` pass; release footprint <= 100 MB.
+
+## Verification evidence
+
+Pending.
+
+## Next step
+
+T1.
