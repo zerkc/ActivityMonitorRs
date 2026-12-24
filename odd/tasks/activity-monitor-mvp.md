@@ -10,7 +10,7 @@ macOS Activity Monitor does not group processes per app (e.g. "Brave 5 GB" expan
 
 ## Authorized scope
 
-- Left sidebar with exactly two sections: **Processes** and **Stats**.
+- Exactly two sections: **Processes** and **Stats**. Originally a left sidebar; title bar tabs since T6, by user request.
 - **Processes**: full process list grouped like Windows ("Apps" / "Background processes"), expandable groups, columns Name, CPU, Memory, GPU, Network. Sortable columns.
 - **Stats**: Windows "Performance" layout: selectable cards with sparklines (CPU, Memory, Network, GPU) and a detail pane.
   - CPU: total, every core separated by Efficiency / Performance cluster with its usage, temperature.
@@ -97,10 +97,14 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 - [x] T2 `monitor-macos` collectors. Route: delegated (FFI, >20 lines). Depends on T1. Commit 483fad2. Worker timed out before reporting; verified by the parent.
 - [x] T3 `activity-monitor` UI against a demo sampler. Route: delegated (multi-file). Depends on T1; parallel with T2. Commit cd15f80.
 - [x] T4 Wire `MacSampler`, cross-check values against system tools, measure footprint and CPU, tune. Depends on T2, T3. Route: delegated (multi-file). Includes 64-bit interface counters, thread count, scrollbar, interaction tests, README. Commit ce65699.
-- [ ] T5 Icons (requested by the user on 2026-12-24). Route: delegated (multi-file). Depends on T4.
+- [x] T5 Icons (requested by the user on 2026-12-24). Route: delegated (multi-file). Depends on T4. Commit 86ad277.
   - Real app icon on each group row, and on member rows whose own bundle has one; a neutral generic icon for processes without a bundle. Small icons for the Processes and Stats sidebar entries.
   - Source: `NSWorkspace.iconForFile` on the bundle, drawn to 32x32 BGRA. Load lazily for visible rows, off the UI thread, cached by bundle path, evicted (including `drop_image`) when the group disappears.
   - Measured with a probe over 55 installed apps: 4 KB per icon, about 8 ms each, +3 MB footprint for all 55.
+- [ ] T6 Title bar tabs and larger section titles (requested by the user on 2026-12-24). Route: delegated (multi-file). Depends on T5.
+  - Remove the left sidebar. "Processes" and "Stats" become tabs inside the window title bar.
+  - Larger "Apps" and "Background processes" section titles.
+  - Defect: background services shipped as `.app` bundles (`privatecloudcomputed`, `sociallayerd`, `UserNotificationCenter`) are listed under Apps. Decide with the live activation policy, not only Info.plist flags.
 
 ## Acceptance criteria
 
@@ -117,7 +121,8 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 - T3: 16 tests pass, clippy and fmt clean. Offscreen renders reviewed for all five pages. RED was not observed before implementation for the state module.
 - T4: 97 tests pass (core 31, app 30, macos 36), clippy and fmt clean. Release binary with real data: 59 MB footprint at 30 s and at 90 s on Processes, 56 MB on Stats; 1.9% of one core. Network totals match `netstat` (32.3 GiB). Thread count 3733-3998, consistent with `top`. Per-process network rechecked: `claude` 66 of 75 KB/s total.
 - Not verified by a test: scrollbar drag. Real-window screenshots are blocked by the missing screen-recording permission; captures are offscreen renders.
+- T5: all tests pass, clippy and fmt clean. Footprint 71 MB at 80 s, 68 MB at 110 s. CPU compared side by side with the previous commit, 60 s, both start orders: frontmost window 5.1% before / 6.2% after, background window 2.6% before / 3.3% after (percent of one core). The frontmost window costs more in both versions; the earlier 1.9% figure is not representative.
 
 ## Next step
 
-T5.
+T6.
