@@ -94,9 +94,9 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 ## Tasks
 
 - [x] T1 Workspace scaffold and `monitor-core` with tests. Route: delegated (new crate, >20 lines, TDD). Commit a1291a9.
-- [ ] T2 `monitor-macos` collectors. Route: delegated (FFI, >20 lines). Depends on T1.
-- [ ] T3 `activity-monitor` UI against a demo sampler. Route: delegated (multi-file). Depends on T1; parallel with T2.
-- [ ] T4 Wire `MacSampler`, cross-check values against system tools, measure footprint and CPU, tune. Depends on T2, T3.
+- [x] T2 `monitor-macos` collectors. Route: delegated (FFI, >20 lines). Depends on T1. Commit 483fad2. Worker timed out before reporting; verified by the parent.
+- [x] T3 `activity-monitor` UI against a demo sampler. Route: delegated (multi-file). Depends on T1; parallel with T2. Commit cd15f80.
+- [ ] T4 Wire `MacSampler`, cross-check values against system tools, measure footprint and CPU, tune. Depends on T2, T3. Route: delegated (multi-file). Includes 64-bit interface counters, thread count, scrollbar, interaction tests, README.
 
 ## Acceptance criteria
 
@@ -108,7 +108,10 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 ## Verification evidence
 
 - T1: 31 tests pass (RED observed first), clippy and fmt clean.
+- T2: 32 tests pass, clippy and fmt clean. `yes` load reads 12.4% (expected 12.5%); `curl --limit-rate 3M` reads 2.9 MB/s on the curl process; swap matches `sysctl`; sampler footprint stable at 5.5 MB from 12 s to 67 s; `sample()` takes 42-50 ms, 0.8% CPU.
+- T2 defect found: `NET_RT_IFLIST2` totals are truncated to 32 bits without Apple's entitlement (3.9 GB vs 34.2 GB in `netstat`). `IFMIB_IFDATA` matches `netstat` exactly. Fix is in T4.
+- T3: 16 tests pass, clippy and fmt clean. Offscreen renders reviewed for all five pages. RED was not observed before implementation for the state module.
 
 ## Next step
 
-T2 and T3 in parallel, then T4.
+T4.
