@@ -5,3 +5,10 @@ edition.workspace = true
 
 [dependencies]
 monitor-core = { path = "../core" }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+
+[dev-dependencies]
+# Offscreen rendering for the ignored `capture_pages` test only. Not in the release build.
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "test-support"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "test-support"] }

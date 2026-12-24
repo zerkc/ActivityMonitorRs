@@ -1,0 +1,545 @@
+//! UI state that does not depend on GPUI: navigation, sorting, expanded groups,
+//! the flattened row list and sparkline histories.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use monitor_core::{
+    GroupKind, History, ProcessGroup, ProcessSample, Snapshot, Sort, SortColumn, group_processes,
+    sort_groups, sort_members,
+};
+
+/// Samples kept per chart: one minute at one sample per second.
+pub const HISTORY_LEN: usize = 60;
+
+/// Top-level sidebar section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Processes,
+    Stats,
+}
+
+/// Selected card on the Stats page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatsCard {
+    Cpu,
+    Memory,
+    Network,
+    Gpu,
+}
+
+/// One visible row of the Processes list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// "Apps (N)" or "Background processes (N)".
+    SectionHeader { kind: GroupKind, count: usize },
+    /// A group row. `group` indexes `ProcessList::groups`.
+    Group {
+        group: usize,
+        expanded: bool,
+        /// False for single-process groups, which have no chevron.
+        expandable: bool,
+    },
+    /// A member of an expanded group. `process` indexes `Snapshot::processes`.
+    Process { process: usize },
+}
+
+/// Parses the dev-only `ACTIVITY_MONITOR_PAGE` override, e.g. `stats:gpu`.
+pub fn parse_page(value: &str) -> Option<(Page, StatsCard)> {
+    let (page, card) = match value.split_once(':') {
+        Some((page, card)) => (page, Some(card)),
+        None => (value, None),
+    };
+    let page = match page.trim() {
+        "processes" => Page::Processes,
+        "stats" => Page::Stats,
+        _ => return None,
+    };
+    let card = match card.map(str::trim) {
+        None | Some("cpu") => StatsCard::Cpu,
+        Some("memory") => StatsCard::Memory,
+        Some("network") => StatsCard::Network,
+        Some("gpu") => StatsCard::Gpu,
+        Some(_) => return None,
+    };
+    Some((page, card))
+}
+
+/// Number of groups in the Apps and Background sections, in that order.
+pub fn section_counts(groups: &[ProcessGroup]) -> (usize, usize) {
+    groups
+        .iter()
+        .fold((0, 0), |(apps, background), g| match g.kind {
+            GroupKind::App => (apps + 1, background),
+            GroupKind::Background => (apps, background + 1),
+        })
+}
+
+/// Sort after clicking `column`: a new column starts descending (ascending for
+/// Name); clicking the active column again flips the direction.
+pub fn toggle_sort(current: Sort, column: SortColumn) -> Sort {
+    if current.column == column {
+        Sort {
+            column,
+            descending: !current.descending,
+        }
+    } else {
+        Sort {
+            column,
+            descending: column != SortColumn::Name,
+        }
+    }
+}
+
+/// Flattens groups into visible rows: an Apps section, then a Background section.
+/// `groups` must already be in display order. Empty sections get no header.
+/// Members of a group are shown only when the group is expanded and has more
+/// than one member.
+pub fn flatten(groups: &[ProcessGroup], expanded: &HashSet<Arc<str>>) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(groups.len());
+    let (apps, background) = section_counts(groups);
+    for (kind, count) in [(GroupKind::App, apps), (GroupKind::Background, background)] {
+        if count == 0 {
+            continue;
+        }
+        rows.push(Row::SectionHeader { kind, count });
+        for (index, group) in groups.iter().enumerate().filter(|(_, g)| g.kind == kind) {
+            let expandable = group.members.len() > 1;
+            let is_expanded = expandable && expanded.contains(&group.key);
+            rows.push(Row::Group {
+                group: index,
+                expanded: is_expanded,
+                expandable,
+            });
+            if is_expanded {
+                rows.extend(
+                    group
+                        .members
+                        .iter()
+                        .map(|&process| Row::Process { process }),
+                );
+            }
+        }
+    }
+    rows
+}
+
+/// Drops expanded keys whose group no longer exists, so a group that comes back
+/// later starts collapsed.
+pub fn evict_stale(expanded: &mut HashSet<Arc<str>>, groups: &[ProcessGroup]) {
+    expanded.retain(|key| groups.iter().any(|g| g.key == *key));
+}
+
+/// The Processes list model. Regrouped once per snapshot or sort change.
+#[derive(Debug)]
+pub struct ProcessList {
+    pub sort: Sort,
+    pub expanded: HashSet<Arc<str>>,
+    groups: Vec<ProcessGroup>,
+    rows: Vec<Row>,
+}
+
+impl Default for ProcessList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProcessList {
+    /// Empty list sorted by Memory, descending, like Windows.
+    pub fn new() -> Self {
+        Self {
+            sort: Sort {
+                column: SortColumn::Memory,
+                descending: true,
+            },
+            expanded: HashSet::new(),
+            groups: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    /// Groups, sorts and flattens a new snapshot's processes.
+    pub fn regroup(&mut self, processes: &[ProcessSample]) {
+        self.groups = group_processes(processes);
+        for group in &mut self.groups {
+            sort_members(&mut group.members, processes, self.sort);
+        }
+        sort_groups(&mut self.groups, self.sort);
+        evict_stale(&mut self.expanded, &self.groups);
+        self.rebuild_rows();
+    }
+
+    /// Applies the click-to-sort rule and regroups with the new order.
+    pub fn click_column(&mut self, column: SortColumn, processes: &[ProcessSample]) {
+        self.sort = toggle_sort(self.sort, column);
+        self.regroup(processes);
+    }
+
+    /// Expands or collapses a group by its index in `groups()`.
+    /// Single-process groups are not expandable and are left alone.
+    pub fn toggle_group(&mut self, group: usize) {
+        let Some(g) = self.groups.get(group) else {
+            return;
+        };
+        if g.members.len() < 2 {
+            return;
+        }
+        let key = g.key.clone();
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+        self.rebuild_rows();
+    }
+
+    pub fn groups(&self) -> &[ProcessGroup] {
+        &self.groups
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    fn rebuild_rows(&mut self) {
+        self.rows = flatten(&self.groups, &self.expanded);
+    }
+}
+
+/// Fixed-length sparkline and chart histories, fed once per snapshot.
+/// Missing values are stored as `NaN` so the time axis stays aligned.
+#[derive(Debug)]
+pub struct Histories {
+    pub cpu: History,
+    pub memory: History,
+    pub net_rx: History,
+    pub net_tx: History,
+    pub gpu: History,
+    /// One history per logical core, in `CpuStats::cores` order.
+    pub cores: Vec<History>,
+}
+
+impl Default for Histories {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Histories {
+    pub fn new() -> Self {
+        Self {
+            cpu: History::new(HISTORY_LEN),
+            memory: History::new(HISTORY_LEN),
+            net_rx: History::new(HISTORY_LEN),
+            net_tx: History::new(HISTORY_LEN),
+            gpu: History::new(HISTORY_LEN),
+            cores: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, snapshot: &Snapshot) {
+        self.cpu.push(snapshot.cpu.total_percent);
+        let memory = &snapshot.memory;
+        let memory_percent = if memory.total == 0 {
+            f32::NAN
+        } else {
+            memory.used as f32 / memory.total as f32 * 100.0
+        };
+        self.memory.push(memory_percent);
+        self.net_rx.push(snapshot.network.rx_bps as f32);
+        self.net_tx.push(snapshot.network.tx_bps as f32);
+        self.gpu
+            .push(snapshot.gpu.as_ref().map_or(f32::NAN, |g| g.usage_percent));
+
+        if self.cores.len() != snapshot.cpu.cores.len() {
+            self.cores = snapshot
+                .cpu
+                .cores
+                .iter()
+                .map(|_| History::new(HISTORY_LEN))
+                .collect();
+        }
+        for (history, core) in self.cores.iter_mut().zip(&snapshot.cpu.cores) {
+            history.push(core.usage_percent);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monitor_core::Usage;
+
+    fn group(key: &str, kind: GroupKind, members: Vec<usize>) -> ProcessGroup {
+        ProcessGroup {
+            key: Arc::from(key),
+            name: Arc::from(key),
+            kind,
+            usage: Usage::default(),
+            members,
+        }
+    }
+
+    fn process(pid: i32, name: &str, memory: u64) -> ProcessSample {
+        ProcessSample {
+            pid,
+            parent_pid: 1,
+            responsible_pid: None,
+            name: Arc::from(name),
+            exe: None,
+            is_app: false,
+            usage: Usage {
+                memory_bytes: Some(memory),
+                cpu_percent: Some(1.0),
+                ..Usage::default()
+            },
+        }
+    }
+
+    fn keys(list: &[&str]) -> HashSet<Arc<str>> {
+        list.iter().map(|k| Arc::from(*k)).collect()
+    }
+
+    #[test]
+    fn flatten_lists_apps_then_background_with_members_only_when_expanded() {
+        let groups = vec![
+            group("app:brave", GroupKind::App, vec![0, 1, 2]),
+            group("app:notes", GroupKind::App, vec![3]),
+            group("exe:/usr/bin/x", GroupKind::Background, vec![4, 5]),
+        ];
+
+        let rows = flatten(&groups, &keys(&["app:brave", "exe:/usr/bin/x"]));
+
+        assert_eq!(
+            rows,
+            vec![
+                Row::SectionHeader {
+                    kind: GroupKind::App,
+                    count: 2
+                },
+                Row::Group {
+                    group: 0,
+                    expanded: true,
+                    expandable: true
+                },
+                Row::Process { process: 0 },
+                Row::Process { process: 1 },
+                Row::Process { process: 2 },
+                Row::Group {
+                    group: 1,
+                    expanded: false,
+                    expandable: false
+                },
+                Row::SectionHeader {
+                    kind: GroupKind::Background,
+                    count: 1
+                },
+                Row::Group {
+                    group: 2,
+                    expanded: true,
+                    expandable: true
+                },
+                Row::Process { process: 4 },
+                Row::Process { process: 5 },
+            ]
+        );
+    }
+
+    #[test]
+    fn collapsed_group_emits_no_member_rows() {
+        let groups = vec![group("app:brave", GroupKind::App, vec![0, 1])];
+
+        let rows = flatten(&groups, &HashSet::new());
+
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(
+            rows[1],
+            Row::Group {
+                expanded: false,
+                expandable: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn single_process_group_is_never_expandable() {
+        let groups = vec![group("app:notes", GroupKind::App, vec![0])];
+
+        let rows = flatten(&groups, &keys(&["app:notes"]));
+
+        assert_eq!(
+            rows[1],
+            Row::Group {
+                group: 0,
+                expanded: false,
+                expandable: false
+            }
+        );
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn section_counts_count_groups_per_section() {
+        let groups = vec![
+            group("a", GroupKind::App, vec![0]),
+            group("b", GroupKind::Background, vec![1]),
+            group("c", GroupKind::Background, vec![2]),
+            group("d", GroupKind::App, vec![3]),
+            group("e", GroupKind::App, vec![4]),
+        ];
+
+        assert_eq!(section_counts(&groups), (3, 2));
+        assert_eq!(section_counts(&[]), (0, 0));
+    }
+
+    #[test]
+    fn sort_toggles_direction_on_same_column_and_starts_name_ascending() {
+        let memory_desc = Sort {
+            column: SortColumn::Memory,
+            descending: true,
+        };
+
+        let flipped = toggle_sort(memory_desc, SortColumn::Memory);
+        assert_eq!(
+            flipped,
+            Sort {
+                column: SortColumn::Memory,
+                descending: false
+            }
+        );
+        assert_eq!(toggle_sort(flipped, SortColumn::Memory), memory_desc);
+
+        assert_eq!(
+            toggle_sort(memory_desc, SortColumn::Cpu),
+            Sort {
+                column: SortColumn::Cpu,
+                descending: true
+            }
+        );
+        assert_eq!(
+            toggle_sort(memory_desc, SortColumn::Name),
+            Sort {
+                column: SortColumn::Name,
+                descending: false
+            }
+        );
+    }
+
+    #[test]
+    fn default_sort_is_memory_descending() {
+        assert_eq!(
+            ProcessList::new().sort,
+            Sort {
+                column: SortColumn::Memory,
+                descending: true
+            }
+        );
+    }
+
+    #[test]
+    fn expansion_survives_a_new_snapshot_with_changed_values() {
+        let mut list = ProcessList::new();
+        let first = vec![
+            process(10, "Brave", 100),
+            process(11, "Brave", 50),
+            process(20, "tool", 10),
+        ];
+        list.regroup(&first);
+        let brave = list
+            .groups()
+            .iter()
+            .position(|g| g.members.len() == 2)
+            .expect("brave group");
+        list.toggle_group(brave);
+
+        let second = vec![
+            process(10, "Brave", 999),
+            process(11, "Brave", 1),
+            process(20, "tool", 10),
+        ];
+        list.regroup(&second);
+
+        let key = &list.groups()[brave].key;
+        assert!(list.expanded.contains(key));
+        let member_rows = list
+            .rows()
+            .iter()
+            .filter(|r| matches!(r, Row::Process { .. }))
+            .count();
+        assert_eq!(member_rows, 2);
+    }
+
+    #[test]
+    fn toggling_twice_collapses_again_and_single_groups_ignore_toggle() {
+        let mut list = ProcessList::new();
+        list.regroup(&[process(10, "Brave", 100), process(11, "Brave", 50)]);
+        list.toggle_group(0);
+        assert_eq!(list.rows().len(), 4);
+        list.toggle_group(0);
+        assert_eq!(list.rows().len(), 2);
+
+        list.regroup(&[process(10, "solo", 100)]);
+        list.toggle_group(0);
+        assert!(list.expanded.is_empty());
+    }
+
+    #[test]
+    fn expanded_keys_of_vanished_groups_are_evicted_and_return_collapsed() {
+        let mut list = ProcessList::new();
+        list.regroup(&[process(10, "Brave", 100), process(11, "Brave", 50)]);
+        list.toggle_group(0);
+        assert_eq!(list.expanded.len(), 1);
+
+        list.regroup(&[process(20, "tool", 10)]);
+        assert!(list.expanded.is_empty());
+
+        list.regroup(&[process(10, "Brave", 100), process(11, "Brave", 50)]);
+        assert!(matches!(
+            list.rows()[1],
+            Row::Group {
+                expanded: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn click_column_regroups_in_the_new_order() {
+        let mut list = ProcessList::new();
+        let procs = [process(1, "small", 1), process(2, "big", 9)];
+        list.regroup(&procs);
+        assert_eq!(&*list.groups()[0].name, "big");
+
+        list.click_column(SortColumn::Memory, &procs);
+        assert_eq!(&*list.groups()[0].name, "small");
+    }
+
+    #[test]
+    fn parse_page_accepts_dev_overrides_and_rejects_garbage() {
+        assert_eq!(
+            parse_page("processes"),
+            Some((Page::Processes, StatsCard::Cpu))
+        );
+        assert_eq!(parse_page("stats"), Some((Page::Stats, StatsCard::Cpu)));
+        assert_eq!(parse_page("stats:gpu"), Some((Page::Stats, StatsCard::Gpu)));
+        assert_eq!(
+            parse_page("stats:memory"),
+            Some((Page::Stats, StatsCard::Memory))
+        );
+        assert_eq!(parse_page("stats:nope"), None);
+        assert_eq!(parse_page("settings"), None);
+    }
+
+    #[test]
+    fn histories_keep_sixty_samples_and_mark_missing_gpu_as_nan() {
+        let mut histories = Histories::new();
+        let snapshot = Snapshot::default();
+        for _ in 0..HISTORY_LEN + 5 {
+            histories.push(&snapshot);
+        }
+
+        assert_eq!(histories.cpu.len(), HISTORY_LEN);
+        assert!(histories.gpu.latest().is_some_and(f32::is_nan));
+        assert!(histories.memory.latest().is_some_and(f32::is_nan));
+    }
+}

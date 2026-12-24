@@ -1,0 +1,120 @@
+//! Root view. Owns the UI state, applies snapshots and lays out the sidebar and page.
+
+pub mod chart;
+pub mod processes;
+pub mod sidebar;
+pub mod stats;
+
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use gpui::{
+    Context, FocusHandle, IntoElement, Render, ScrollHandle, Styled, Task, UniformListScrollHandle,
+    Window, actions, div, prelude::*,
+};
+use monitor_core::{Snapshot, SortColumn};
+
+use crate::state::{Histories, Page, ProcessList, StatsCard};
+use crate::theme;
+
+actions!(activity_monitor, [Quit, CloseWindow]);
+
+/// How often the UI checks for a new snapshot. Cheap: it only drains a channel.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+pub struct Monitor {
+    pub page: Page,
+    pub card: StatsCard,
+    pub snapshot: Snapshot,
+    pub processes: ProcessList,
+    pub histories: Histories,
+    pub list_scroll: UniformListScrollHandle,
+    pub detail_scroll: ScrollHandle,
+    focus: FocusHandle,
+    _poll: Task<()>,
+}
+
+impl Monitor {
+    pub fn new(
+        samples: Receiver<Snapshot>,
+        page: Page,
+        card: StatsCard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+
+        // Drain to the newest snapshot and apply it. Renders only when one arrives.
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                let mut latest = None;
+                while let Ok(snapshot) = samples.try_recv() {
+                    latest = Some(snapshot);
+                }
+                if let Some(snapshot) = latest
+                    && this
+                        .update(cx, |monitor, cx| monitor.apply(snapshot, cx))
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut processes = ProcessList::new();
+        processes.regroup(&[]);
+        Self {
+            page,
+            card,
+            snapshot: Snapshot::default(),
+            processes,
+            histories: Histories::new(),
+            list_scroll: UniformListScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
+            focus,
+            _poll: poll,
+        }
+    }
+
+    /// Applies a snapshot: regroups processes and pushes histories.
+    pub fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        self.processes.regroup(&snapshot.processes);
+        self.histories.push(&snapshot);
+        self.snapshot = snapshot;
+        cx.notify();
+    }
+
+    /// Sorts the process list by `column` (click-to-sort rule) and redraws.
+    pub fn click_column(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+        self.processes
+            .click_column(column, &self.snapshot.processes);
+        cx.notify();
+    }
+
+    pub fn toggle_group(&mut self, group: usize, cx: &mut Context<Self>) {
+        self.processes.toggle_group(group);
+        cx.notify();
+    }
+}
+
+impl Render for Monitor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.page {
+            Page::Processes => processes::render(self, cx).into_any_element(),
+            Page::Stats => stats::render(self, cx).into_any_element(),
+        };
+        div()
+            .id("root")
+            .track_focus(&self.focus)
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .size_full()
+            .flex()
+            .bg(theme::color(theme::WINDOW_BG))
+            .text_color(theme::color(theme::TEXT))
+            .text_sm()
+            .child(sidebar::render(self, cx))
+            .child(body)
+    }
+}
