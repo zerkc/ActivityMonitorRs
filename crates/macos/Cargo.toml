@@ -5,3 +5,6 @@ edition.workspace = true
 
 [dependencies]
 monitor-core = { path = "../core" }
+block2 = "0.6"
+core-foundation = "0.10"
+libc = "0.2"
