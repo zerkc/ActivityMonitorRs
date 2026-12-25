@@ -55,10 +55,14 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(760.), px(480.))),
+            // The title stays set for Mission Control and accessibility; it is not drawn.
             titlebar: Some(TitlebarOptions {
+                appears_transparent: true,
+                traffic_light_position: Some(views::titlebar::traffic_light_position()),
                 title: Some("Activity Monitor".into()),
-                ..Default::default()
             }),
+            // The title bar moves the window and handles double clicks itself (see titlebar.rs).
+            app_owns_titlebar_drag: true,
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {

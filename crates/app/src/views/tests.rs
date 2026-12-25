@@ -125,6 +125,42 @@ fn clicking_stats_then_a_card_changes_the_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn clicking_both_title_bar_tabs_back_and_forth_switches_pages(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    assert_eq!(monitor.read_with(cx, |m, _| m.page), Page::Processes);
+
+    for _ in 0..2 {
+        click(cx, "nav-Stats");
+        assert_eq!(monitor.read_with(cx, |m, _| m.page), Page::Stats);
+        assert!(
+            cx.debug_bounds("card-cpu").is_some(),
+            "the Stats page is rendered"
+        );
+
+        click(cx, "nav-Processes");
+        assert_eq!(monitor.read_with(cx, |m, _| m.page), Page::Processes);
+        assert!(
+            cx.debug_bounds("process-list").is_some(),
+            "the Processes page is rendered"
+        );
+    }
+}
+
+#[gpui::test]
+fn no_sidebar_offset_remains_on_the_processes_page(cx: &mut TestAppContext) {
+    let (_monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    let list = cx
+        .debug_bounds("process-list")
+        .expect("process list is rendered");
+    // The page padding is 12 pt. A left sidebar would push the list to about x = 188.
+    assert!(
+        f32::from(list.origin.x) < 16.,
+        "the list starts at the window's left edge, found x = {:?}",
+        list.origin.x
+    );
+}
+
+#[gpui::test]
 fn cmd_w_closes_the_window(cx: &mut TestAppContext) {
     let (_monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
     let window = cx.window_handle();

@@ -2,7 +2,6 @@
 
 use core_foundation::array::{CFArray, CFArrayGetTypeID};
 use core_foundation::base::{CFType, TCFType};
-use core_foundation::boolean::CFBoolean;
 use core_foundation::data::CFData;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryGetTypeID};
 use core_foundation::number::CFNumber;
@@ -31,10 +30,6 @@ pub fn as_i64(value: &CFType) -> Option<i64> {
 
 pub fn as_f64(value: &CFType) -> Option<f64> {
     value.downcast::<CFNumber>().and_then(|n| n.to_f64())
-}
-
-pub fn as_bool(value: &CFType) -> Option<bool> {
-    value.downcast::<CFBoolean>().map(bool::from)
 }
 
 pub fn as_bytes(value: &CFType) -> Option<Vec<u8>> {

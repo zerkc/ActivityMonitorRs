@@ -3,7 +3,6 @@
 use gpui::{Hsla, rgb};
 
 pub const WINDOW_BG: u32 = 0x202020;
-pub const SIDEBAR_BG: u32 = 0x1b1b1b;
 pub const PANEL_BG: u32 = 0x2b2b2b;
 pub const CARD_BG: u32 = 0x2d2d2d;
 pub const CARD_SELECTED_BG: u32 = 0x3a3a3a;
@@ -12,6 +11,8 @@ pub const GRID: u32 = 0x454545;
 pub const CHART_BG: u32 = 0x252525;
 pub const TEXT: u32 = 0xffffff;
 pub const TEXT_DIM: u32 = 0xa6a6a6;
+/// Accent of the selected title bar tab.
+pub const ACCENT: u32 = 0x4cc2ff;
 pub const SCROLLBAR_THUMB: u32 = 0x6e6e6e;
 pub const SCROLLBAR_THUMB_HOVER: u32 = 0x9a9a9a;
 

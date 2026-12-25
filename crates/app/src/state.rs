@@ -12,7 +12,7 @@ use monitor_core::{
 /// Samples kept per chart: one minute at one sample per second.
 pub const HISTORY_LEN: usize = 60;
 
-/// Top-level sidebar section.
+/// Top-level section, selected by a title bar tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Processes,

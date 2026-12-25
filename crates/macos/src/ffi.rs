@@ -1,5 +1,5 @@
 //! Hand-written declarations for the system APIs that `libc` and `core-foundation` do not
-//! cover: IOKit, SystemConfiguration, CFBundle, libdispatch and a few Mach host calls.
+//! cover: IOKit, SystemConfiguration, libdispatch and a few Mach host calls.
 //! Everything here is raw; the safe wrappers live in `iokit.rs`, `cf.rs` and their users.
 
 #![allow(non_upper_case_globals, non_camel_case_types, non_snake_case)]
@@ -8,7 +8,6 @@ use core_foundation::array::CFArrayRef;
 use core_foundation::base::{CFAllocatorRef, CFTypeRef};
 use core_foundation::dictionary::CFDictionaryRef;
 use core_foundation::string::CFStringRef;
-use core_foundation::url::CFURLRef;
 use libc::{c_char, c_int, c_void, kern_return_t, mach_port_t, vm_size_t};
 
 pub type io_object_t = u32;
@@ -120,12 +119,6 @@ unsafe extern "C" {
     pub fn SCNetworkInterfaceCopyAll() -> CFArrayRef;
     pub fn SCNetworkInterfaceGetBSDName(interface: *const c_void) -> CFStringRef;
     pub fn SCNetworkInterfaceGetLocalizedDisplayName(interface: *const c_void) -> CFStringRef;
-}
-
-unsafe extern "C" {
-    // CFBundle lives in CoreFoundation, which the core-foundation crate already links.
-    pub fn CFBundleCreate(allocator: CFAllocatorRef, url: CFURLRef) -> CFTypeRef;
-    pub fn CFBundleGetValueForInfoDictionaryKey(bundle: CFTypeRef, key: CFStringRef) -> CFTypeRef;
 }
 
 /// `responsibility_get_pid_responsible_for_pid`, resolved with `dlsym` because it is not in

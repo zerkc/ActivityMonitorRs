@@ -19,6 +19,8 @@ use crate::theme;
 
 const DASH: &str = "—";
 const ROW_HEIGHT: f32 = 28.;
+/// Section titles ('Apps (N)', 'Background processes (N)') are larger than the 14 px rows.
+const SECTION_TITLE_SIZE: f32 = 18.;
 const INDENT: f32 = 36.;
 const CPU_W: f32 = 84.;
 const MEMORY_W: f32 = 112.;
@@ -252,6 +254,8 @@ fn row(monitor: &mut Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElemen
                 GroupKind::App => "Apps",
                 GroupKind::Background => "Background processes",
             };
+            // Same 28 pt row as the others, so the list stays uniform. The title is centred in it
+            // and the row is taller than the 18 px line box, so descenders are not clipped.
             div()
                 .id(ix)
                 .h(px(ROW_HEIGHT))
@@ -259,6 +263,7 @@ fn row(monitor: &mut Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElemen
                 .flex()
                 .items_center()
                 .px_2()
+                .text_size(px(SECTION_TITLE_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::color(theme::TEXT))
                 .child(format!("{label} ({count})"))

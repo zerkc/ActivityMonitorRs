@@ -1,10 +1,10 @@
-//! Root view. Owns the UI state, applies snapshots and lays out the sidebar and page.
+//! Root view. Owns the UI state, applies snapshots and lays out the title bar and page.
 
 pub mod chart;
 pub mod processes;
 pub mod scrollbar;
-pub mod sidebar;
 pub mod stats;
+pub mod titlebar;
 
 #[cfg(test)]
 mod tests;
@@ -135,21 +135,23 @@ impl Monitor {
 }
 
 impl Render for Monitor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.page {
             Page::Processes => processes::render(self, cx).into_any_element(),
             Page::Stats => stats::render(self, cx).into_any_element(),
         };
+        let title_bar = titlebar::render(self, window, cx);
         div()
             .id("root")
             .track_focus(&self.focus)
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .size_full()
             .flex()
+            .flex_col()
             .bg(theme::color(theme::WINDOW_BG))
             .text_color(theme::color(theme::TEXT))
             .text_sm()
-            .child(sidebar::render(self, cx))
-            .child(body)
+            .child(title_bar)
+            .child(div().flex_1().min_h_0().w_full().flex().child(body))
     }
 }

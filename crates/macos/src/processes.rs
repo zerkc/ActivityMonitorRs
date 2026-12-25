@@ -1,24 +1,23 @@
 //! Process list: pids, names, parents, responsible pid, GUI-app flag, and per-process CPU and
-//! memory. Static data (name, exe, responsible pid, app flag) is cached per pid and start time
-//! and refreshed when the executable changes (exec).
+//! memory. Static data (name, exe, responsible pid, bundle-executable flag) is cached per pid and
+//! start time and refreshed when the executable changes (exec). The GUI-app flag is read live from
+//! the activation policy, see `apps.rs`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use core_foundation::base::{CFType, TCFType};
-use core_foundation::string::CFString;
-use core_foundation::url::CFURL;
-
-use crate::apps::is_regular_app;
+use crate::apps::{activation_policy, is_bundle_executable, is_regular_policy};
 use crate::cache::{StartTime, needs_refresh, retain_live};
-use crate::cf::{as_bool, as_string, wrap_create};
 use crate::ffi::{self, ResponsibleForPid};
 use crate::ps::{self, PsRow};
 use crate::rates::{counter_delta, cpu_percent, ticks_to_ns};
-use monitor_core::bundle::innermost_bundle;
 
 const PATH_BUF_LEN: usize = 4096;
+
+/// The activation policy of a bundle executable is re-read every this many ticks (about 3 s at
+/// the app's 1 s interval). A process AppKit does not know yet is retried on every tick.
+const POLICY_RECHECK_TICKS: u64 = 3;
 
 /// One process as read in this tick, before grouping.
 #[derive(Clone, Debug)]
@@ -40,7 +39,8 @@ struct Statics {
     name: Arc<str>,
     exe: Option<Arc<str>>,
     responsible_pid: Option<i32>,
-    is_app: bool,
+    /// The executable is directly in a bundle's `Contents/MacOS`. Only these can be apps.
+    bundle_exe: bool,
 }
 
 /// Cumulative CPU nanoseconds from the previous tick.
@@ -50,9 +50,21 @@ struct CpuPrev {
     ns: u64,
 }
 
+/// Last live activation-policy read of a bundle executable.
+#[derive(Clone, Copy, Debug)]
+struct PolicyCheck {
+    start: StartTime,
+    /// `None` when AppKit did not know the process at `checked_at`.
+    policy: Option<isize>,
+    checked_at: u64,
+}
+
 pub struct ProcessReader {
     statics: HashMap<i32, Statics>,
     cpu_prev: HashMap<i32, CpuPrev>,
+    policy: HashMap<i32, PolicyCheck>,
+    /// Number of `read` calls so far.
+    tick: u64,
     /// `mach_timebase_info` ratio; `ri_user_time` and `ri_system_time` are in these units.
     timebase: (u32, u32),
     responsible: Option<ResponsibleForPid>,
@@ -81,6 +93,8 @@ impl ProcessReader {
             timebase,
             responsible: resolve_responsible(),
             logical_cpus: logical_cpus.max(1),
+            policy: HashMap::new(),
+            tick: 0,
             pid_buf: Vec::new(),
             path_buf: Box::new([0; PATH_BUF_LEN]),
         }
@@ -88,6 +102,7 @@ impl ProcessReader {
 
     /// Reads every process. `elapsed_secs` is the measured time since the previous tick.
     pub fn read(&mut self, elapsed_secs: Option<f64>) -> ProcessReading {
+        self.tick += 1;
         self.list_pids();
         let mut raw = Vec::with_capacity(self.pid_buf.len());
         let mut live = HashSet::with_capacity(self.pid_buf.len());
@@ -148,13 +163,20 @@ impl ProcessReader {
             let Some(st) = self.statics.get(&r.pid) else {
                 continue;
             };
+            let (responsible_pid, name, exe, bundle_exe) = (
+                st.responsible_pid,
+                Arc::clone(&st.name),
+                st.exe.clone(),
+                st.bundle_exe,
+            );
+            let is_app = bundle_exe && self.is_app_now(r.pid, r.start);
             rows.push(ProcessRow {
                 pid: r.pid,
                 parent_pid: r.parent_pid,
-                responsible_pid: st.responsible_pid,
-                name: Arc::clone(&st.name),
-                exe: st.exe.clone(),
-                is_app: st.is_app,
+                responsible_pid,
+                name,
+                exe,
+                is_app,
                 cpu_percent: cpu_percent_value,
                 memory_bytes,
             });
@@ -162,6 +184,7 @@ impl ProcessReader {
 
         retain_live(&mut self.statics, &live);
         retain_live(&mut self.cpu_prev, &live);
+        retain_live(&mut self.policy, &live);
         ProcessReading { rows }
     }
 
@@ -228,7 +251,7 @@ impl ProcessReader {
                     unsafe { f(pid) }
                 })
                 .filter(|p| *p > 0);
-            let is_app = exe.as_deref().is_some_and(is_gui_app);
+            let bundle_exe = exe.as_deref().is_some_and(is_bundle_executable);
             self.statics.insert(
                 pid,
                 Statics {
@@ -236,7 +259,7 @@ impl ProcessReader {
                     name: Arc::from(name.as_str()),
                     exe: exe.map(|e| Arc::from(e.as_str())),
                     responsible_pid,
-                    is_app,
+                    bundle_exe,
                 },
             );
         }
@@ -252,6 +275,30 @@ impl ProcessReader {
             start,
             rusage,
         })
+    }
+
+    /// Whether a bundle executable is a regular app right now. Reads the live activation policy at
+    /// most once per `POLICY_RECHECK_TICKS` ticks per process; a pid reuse (new start time) or an
+    /// unknown process is read again at once.
+    fn is_app_now(&mut self, pid: i32, start: StartTime) -> bool {
+        let tick = self.tick;
+        if let Some(c) = self.policy.get(&pid)
+            && c.start == start
+            && c.policy.is_some()
+            && tick - c.checked_at < POLICY_RECHECK_TICKS
+        {
+            return c.policy.is_some_and(is_regular_policy);
+        }
+        let policy = activation_policy(pid);
+        self.policy.insert(
+            pid,
+            PolicyCheck {
+                start,
+                policy,
+                checked_at: tick,
+            },
+        );
+        policy.is_some_and(is_regular_policy)
     }
 
     fn cpu_delta_percent(&self, pid: i32, start: StartTime, cur_ns: u64, secs: f64) -> Option<f32> {
@@ -361,47 +408,6 @@ fn c_string(raw: &[libc::c_char]) -> String {
         .map(|&c| c as u8)
         .collect();
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// True for a regular, Dock-visible app: its innermost bundle is not `LSUIElement` or
-/// `LSBackgroundOnly`. See `apps.rs`.
-fn is_gui_app(exe: &str) -> bool {
-    let Some(bundle_path) = innermost_bundle(exe) else {
-        return false;
-    };
-    let Some(url) = CFURL::from_path(bundle_path, true) else {
-        return false;
-    };
-    // SAFETY: `url` is a valid CFURL for the call; CFBundleCreate returns an owned reference.
-    let bundle = unsafe {
-        wrap_create(ffi::CFBundleCreate(
-            std::ptr::null(),
-            url.as_concrete_TypeRef(),
-        ))
-    };
-    let Some(bundle) = bundle else {
-        return false;
-    };
-    let ui_element = info_flag(&bundle, "LSUIElement");
-    let background_only = info_flag(&bundle, "LSBackgroundOnly");
-    is_regular_app(ui_element, background_only)
-}
-
-/// Reads a boolean-ish key from a bundle's Info.plist.
-fn info_flag(bundle: &CFType, key: &str) -> bool {
-    let key = CFString::new(key);
-    // SAFETY: `bundle` is a live CFBundle and `key` a live CFString for the call. The result is
-    // borrowed (the Get rule), so it is retained by `wrap_under_get_rule` below.
-    let raw = unsafe {
-        ffi::CFBundleGetValueForInfoDictionaryKey(bundle.as_CFTypeRef(), key.as_concrete_TypeRef())
-    };
-    if raw.is_null() {
-        return false;
-    }
-    // SAFETY: `raw` is a valid CF object borrowed from the bundle; the get rule retains it.
-    let value = unsafe { CFType::wrap_under_get_rule(raw) };
-    as_bool(&value).unwrap_or(false)
-        || as_string(&value).is_some_and(|s| matches!(s.as_str(), "1" | "YES" | "true"))
 }
 
 /// Looks up `responsibility_get_pid_responsible_for_pid` with `dlsym`.
