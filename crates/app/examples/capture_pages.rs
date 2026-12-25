@@ -7,7 +7,9 @@
 //!
 //! Default: the demo sampler, `demo-*.bmp` at 1000x700.
 //! `--live`: the real `MacSampler`, 8 samples one second apart, then `live-*.bmp` at 1000x700
-//! (Processes, the largest App group expanded, Stats CPU) and `small-*.bmp` at 760x480.
+//! (Processes, the largest App group expanded, Stats CPU) and `small-*.bmp` at 760x480, then the
+//! search captures `t7-processes`, `t7-search` (query "helper"), `t7-search-empty` and
+//! `t7-small-search` (760x480).
 //! Output goes to `$ACTIVITY_MONITOR_SHOTS`, or `target/capture` relative to the working directory.
 //! Convert the BMP files to PNG with `sips -s format png`, which ships with macOS.
 
@@ -15,6 +17,8 @@
 
 #[path = "../src/demo.rs"]
 mod demo;
+#[path = "../src/filter.rs"]
+mod filter;
 #[path = "../src/icons.rs"]
 mod icons;
 #[path = "../src/state.rs"]
@@ -138,7 +142,7 @@ fn live_captures(cx: &mut VisualTestAppContext, dir: &str) {
         Arc::new(monitor_macos::load_icon),
     );
     // Every sample, so the sparklines have the same history as the large window.
-    for snapshot in samples {
+    for snapshot in samples.iter().cloned() {
         small
             .update(cx, |monitor, _, cx| monitor.apply(snapshot, cx))
             .expect("apply sample");
@@ -147,6 +151,53 @@ fn live_captures(cx: &mut VisualTestAppContext, dir: &str) {
     shoot(cx, small_any, dir, "small-processes");
     set_page(cx, small, Page::Stats, StatsCard::Cpu);
     shoot(cx, small_any, dir, "small-stats-cpu");
+
+    search_captures(cx, dir, &samples);
+}
+
+/// Search captures (`t7-*`) from the same real samples: no query, a query that opens a group with
+/// only its matching members, a query with no match, and the matching query at 760x480.
+/// The text is set through `SearchInput::set_text`, which emits the same event as typing.
+fn search_captures(cx: &mut VisualTestAppContext, dir: &str, samples: &[Snapshot]) {
+    let (handle, any) = open(
+        cx,
+        size(px(1000.), px(700.)),
+        Arc::new(monitor_macos::load_icon),
+    );
+    for snapshot in samples {
+        handle
+            .update(cx, |monitor, _, cx| monitor.apply(snapshot.clone(), cx))
+            .expect("apply sample");
+    }
+    shoot(cx, any, dir, "t7-processes");
+
+    set_search(cx, handle, "helper");
+    shoot(cx, any, dir, "t7-search");
+
+    set_search(cx, handle, "zzz-no-match");
+    shoot(cx, any, dir, "t7-search-empty");
+
+    let (small, small_any) = open(
+        cx,
+        size(px(760.), px(480.)),
+        Arc::new(monitor_macos::load_icon),
+    );
+    for snapshot in samples {
+        small
+            .update(cx, |monitor, _, cx| monitor.apply(snapshot.clone(), cx))
+            .expect("apply sample");
+    }
+    set_search(cx, small, "helper");
+    shoot(cx, small_any, dir, "t7-small-search");
+}
+
+fn set_search(cx: &mut VisualTestAppContext, handle: WindowHandle<Monitor>, text: &str) {
+    handle
+        .update(cx, |monitor, _, cx| {
+            let search = monitor.search.clone();
+            search.update(cx, |search, cx| search.set_text(text, cx));
+        })
+        .expect("set search text");
 }
 
 /// Stand-in for the macOS loader in the demo captures: one solid colour per bundle path.

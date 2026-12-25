@@ -9,6 +9,8 @@ pub const CARD_SELECTED_BG: u32 = 0x3a3a3a;
 pub const HOVER_BG: u32 = 0x333333;
 pub const GRID: u32 = 0x454545;
 pub const CHART_BG: u32 = 0x252525;
+/// Background of the title bar search field.
+pub const SEARCH_BG: u32 = 0x2b2b2b;
 pub const TEXT: u32 = 0xffffff;
 pub const TEXT_DIM: u32 = 0xa6a6a6;
 /// Accent of the selected title bar tab.

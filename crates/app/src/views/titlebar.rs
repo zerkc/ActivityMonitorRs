@@ -64,6 +64,11 @@ pub fn render(
             cx,
         ))
         .child(tab("Stats", stats_icon(), Page::Stats, monitor.page, cx))
+        // Empty space between the tabs and the search field. It is part of the bar, so it drags.
+        .child(div().flex_1().min_w_0())
+        .when(monitor.page == Page::Processes, |bar| {
+            bar.child(div().flex_none().pr_3().child(monitor.search.clone()))
+        })
 }
 
 fn tab(
@@ -90,12 +95,9 @@ fn tab(
         // On mouse-down, not click: the page changes as soon as the button goes down.
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                if this.page != page {
-                    this.page = page;
-                    cx.notify();
-                }
+                this.show_page(page, window, cx);
             }),
         )
         .when(selected, |tab| {

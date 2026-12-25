@@ -3,6 +3,10 @@ name = "activity-monitor"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "ActivityMonitorRs"
+path = "src/main.rs"
+
 [dependencies]
 monitor-core = { path = "../core" }
 monitor-macos = { path = "../macos" }
@@ -10,6 +14,8 @@ gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 # Same `image` as GPUI uses, for `image::Frame` in `RenderImage`. GPUI does not re-export it.
 image = { version = "0.25", default-features = false }
+# Grapheme boundaries for the search field caret and deletion.
+unicode-segmentation = "1.14"
 
 [dev-dependencies]
 # Offscreen rendering for the ignored `capture_pages` test only. Not in the release build.

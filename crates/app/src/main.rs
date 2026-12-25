@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod demo;
+mod filter;
 mod icons;
 mod sampling;
 mod state;
@@ -22,13 +23,16 @@ use state::{Page, StatsCard};
 use views::{Monitor, Quit};
 
 const PAGE_ENV: &str = "ACTIVITY_MONITOR_PAGE";
+/// The executable, bundle, window and menu name. The process name is cut to 16 characters by the
+/// kernel, so `ps -o comm` shows the full path and `ps -o ucomm` shows `ActivityMonitorR`.
+const APP_NAME: &str = "ActivityMonitorRs";
 
 fn main() {
     application().run(|cx: &mut App| {
         views::install_keybindings(cx);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         cx.set_menus([
-            Menu::new("Activity Monitor").items([MenuItem::action("Quit Activity Monitor", Quit)])
+            Menu::new(APP_NAME).items([MenuItem::action(format!("Quit {APP_NAME}"), Quit)])
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -59,7 +63,7 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 appears_transparent: true,
                 traffic_light_position: Some(views::titlebar::traffic_light_position()),
-                title: Some("Activity Monitor".into()),
+                title: Some(APP_NAME.into()),
             }),
             // The title bar moves the window and handles double clicks itself (see titlebar.rs).
             app_owns_titlebar_drag: true,

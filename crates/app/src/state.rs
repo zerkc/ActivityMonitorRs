@@ -9,6 +9,8 @@ use monitor_core::{
     sort_groups, sort_members,
 };
 
+use crate::filter::{Filter, Shown};
+
 /// Samples kept per chart: one minute at one sample per second.
 pub const HISTORY_LEN: usize = 60;
 
@@ -65,11 +67,11 @@ pub fn parse_page(value: &str) -> Option<(Page, StatsCard)> {
     Some((page, card))
 }
 
-/// Number of groups in the Apps and Background sections, in that order.
-pub fn section_counts(groups: &[ProcessGroup]) -> (usize, usize) {
-    groups
+/// Number of shown groups in the Apps and Background sections, in that order.
+pub fn section_counts(groups: &[ProcessGroup], shown: &[Shown]) -> (usize, usize) {
+    shown
         .iter()
-        .fold((0, 0), |(apps, background), g| match g.kind {
+        .fold((0, 0), |(apps, background), s| match groups[s.group].kind {
             GroupKind::App => (apps + 1, background),
             GroupKind::Background => (apps, background + 1),
         })
@@ -91,33 +93,39 @@ pub fn toggle_sort(current: Sort, column: SortColumn) -> Sort {
     }
 }
 
-/// Flattens groups into visible rows: an Apps section, then a Background section.
-/// `groups` must already be in display order. Empty sections get no header.
-/// Members of a group are shown only when the group is expanded and has more
-/// than one member.
-pub fn flatten(groups: &[ProcessGroup], expanded: &HashSet<Arc<str>>) -> Vec<Row> {
-    let mut rows = Vec::with_capacity(groups.len());
-    let (apps, background) = section_counts(groups);
+/// Flattens the shown groups into visible rows: an Apps section, then a Background section.
+/// `groups` must already be in display order, and `shown` follows it (see `Filter::shown`).
+/// Empty sections get no header. Members appear only when the group is expanded and has more
+/// than one member. A group forced open by the search shows the members the search kept.
+pub fn flatten(groups: &[ProcessGroup], shown: &[Shown], expanded: &HashSet<Arc<str>>) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(shown.len());
+    let (apps, background) = section_counts(groups, shown);
     for (kind, count) in [(GroupKind::App, apps), (GroupKind::Background, background)] {
         if count == 0 {
             continue;
         }
         rows.push(Row::SectionHeader { kind, count });
-        for (index, group) in groups.iter().enumerate().filter(|(_, g)| g.kind == kind) {
+        for s in shown.iter().filter(|s| groups[s.group].kind == kind) {
+            let group = &groups[s.group];
             let expandable = group.members.len() > 1;
-            let is_expanded = expandable && expanded.contains(&group.key);
+            let is_expanded = expandable && (s.forced_open || expanded.contains(&group.key));
             rows.push(Row::Group {
-                group: index,
+                group: s.group,
                 expanded: is_expanded,
                 expandable,
             });
             if is_expanded {
-                rows.extend(
-                    group
-                        .members
-                        .iter()
-                        .map(|&process| Row::Process { process }),
-                );
+                match &s.members {
+                    Some(members) => {
+                        rows.extend(members.iter().map(|&process| Row::Process { process }))
+                    }
+                    None => rows.extend(
+                        group
+                            .members
+                            .iter()
+                            .map(|&process| Row::Process { process }),
+                    ),
+                }
             }
         }
     }
@@ -130,12 +138,17 @@ pub fn evict_stale(expanded: &mut HashSet<Arc<str>>, groups: &[ProcessGroup]) {
     expanded.retain(|key| groups.iter().any(|g| g.key == *key));
 }
 
-/// The Processes list model. Regrouped once per snapshot or sort change.
+/// The Processes list model. Regrouped and re-filtered once per snapshot, sort or query change.
 #[derive(Debug)]
 pub struct ProcessList {
     pub sort: Sort,
+    /// The user's expanded groups. The search never changes this set.
     pub expanded: HashSet<Arc<str>>,
+    filter: Filter,
+    /// Every group, in display order, whether or not the query shows it.
     groups: Vec<ProcessGroup>,
+    /// The groups the query shows, in `groups` order.
+    shown: Vec<Shown>,
     rows: Vec<Row>,
 }
 
@@ -154,7 +167,9 @@ impl ProcessList {
                 descending: true,
             },
             expanded: HashSet::new(),
+            filter: Filter::default(),
             groups: Vec::new(),
+            shown: Vec::new(),
             rows: Vec::new(),
         }
     }
@@ -167,6 +182,24 @@ impl ProcessList {
         }
         sort_groups(&mut self.groups, self.sort);
         evict_stale(&mut self.expanded, &self.groups);
+        self.reshow(processes);
+    }
+
+    /// Sets the search query and filters the groups again. Groups hidden by the query keep their
+    /// expanded state. The query is trimmed, and an empty query shows everything.
+    pub fn set_query(&mut self, query: &str, processes: &[ProcessSample]) {
+        self.filter = Filter::new(query);
+        self.reshow(processes);
+    }
+
+    /// The trimmed query as typed. Empty when nothing is filtered.
+    pub fn query(&self) -> &str {
+        self.filter.text()
+    }
+
+    /// Applies the query to the groups, then rebuilds the rows.
+    fn reshow(&mut self, processes: &[ProcessSample]) {
+        self.shown = self.filter.shown(&self.groups, processes);
         self.rebuild_rows();
     }
 
@@ -179,14 +212,19 @@ impl ProcessList {
     /// Expands or collapses the group with this stable key. Keys survive regrouping, while
     /// indices into `groups()` do not, so a click always hits the group the user saw.
     /// Unknown keys and single-process groups are left alone.
+    /// While the search forces a group open, the click does nothing: the stored state stays as the
+    /// user left it, and it applies again once the query is cleared.
     pub fn toggle_group(&mut self, key: &str) {
-        let Some(g) = self.groups.iter().find(|g| &*g.key == key) else {
+        let Some(index) = self.groups.iter().position(|g| &*g.key == key) else {
             return;
         };
-        if g.members.len() < 2 {
+        if self.groups[index].members.len() < 2 {
             return;
         }
-        let key = g.key.clone();
+        if self.shown.iter().any(|s| s.group == index && s.forced_open) {
+            return;
+        }
+        let key = self.groups[index].key.clone();
         if !self.expanded.remove(&key) {
             self.expanded.insert(key);
         }
@@ -202,7 +240,7 @@ impl ProcessList {
     }
 
     fn rebuild_rows(&mut self) {
-        self.rows = flatten(&self.groups, &self.expanded);
+        self.rows = flatten(&self.groups, &self.shown, &self.expanded);
     }
 }
 
@@ -300,6 +338,41 @@ mod tests {
         list.iter().map(|k| Arc::from(*k)).collect()
     }
 
+    /// Every group shown, as with an empty query.
+    fn all(groups: &[ProcessGroup]) -> Vec<Shown> {
+        Filter::new("").shown(groups, &[])
+    }
+
+    fn process_in_bundle(pid: i32, name: &str, memory: u64, bundle: &str) -> ProcessSample {
+        ProcessSample {
+            exe: Some(Arc::from(
+                format!("{bundle}/Contents/MacOS/{name}").as_str(),
+            )),
+            is_app: true,
+            ..process(pid, name, memory)
+        }
+    }
+
+    /// Brave Browser (pid 10) with two helpers (11 and 12, the GPU one), and a lone tool (20).
+    fn search_fixture() -> Vec<ProcessSample> {
+        const BRAVE: &str = "/Applications/Brave Browser.app";
+        vec![
+            process_in_bundle(10, "Brave Browser", 300, BRAVE),
+            process_in_bundle(11, "Brave Browser Helper", 200, BRAVE),
+            process_in_bundle(12, "Brave Browser Helper (GPU)", 100, BRAVE),
+            process(20, "tool", 10),
+        ]
+    }
+
+    fn brave_key(list: &ProcessList) -> Arc<str> {
+        list.groups()
+            .iter()
+            .find(|g| &*g.name == "Brave Browser")
+            .expect("brave group")
+            .key
+            .clone()
+    }
+
     #[test]
     fn flatten_lists_apps_then_background_with_members_only_when_expanded() {
         let groups = vec![
@@ -308,7 +381,11 @@ mod tests {
             group("exe:/usr/bin/x", GroupKind::Background, vec![4, 5]),
         ];
 
-        let rows = flatten(&groups, &keys(&["app:brave", "exe:/usr/bin/x"]));
+        let rows = flatten(
+            &groups,
+            &all(&groups),
+            &keys(&["app:brave", "exe:/usr/bin/x"]),
+        );
 
         assert_eq!(
             rows,
@@ -349,7 +426,7 @@ mod tests {
     fn collapsed_group_emits_no_member_rows() {
         let groups = vec![group("app:brave", GroupKind::App, vec![0, 1])];
 
-        let rows = flatten(&groups, &HashSet::new());
+        let rows = flatten(&groups, &all(&groups), &HashSet::new());
 
         assert_eq!(rows.len(), 2);
         assert!(matches!(
@@ -366,7 +443,7 @@ mod tests {
     fn single_process_group_is_never_expandable() {
         let groups = vec![group("app:notes", GroupKind::App, vec![0])];
 
-        let rows = flatten(&groups, &keys(&["app:notes"]));
+        let rows = flatten(&groups, &all(&groups), &keys(&["app:notes"]));
 
         assert_eq!(
             rows[1],
@@ -389,8 +466,16 @@ mod tests {
             group("e", GroupKind::App, vec![4]),
         ];
 
-        assert_eq!(section_counts(&groups), (3, 2));
-        assert_eq!(section_counts(&[]), (0, 0));
+        assert_eq!(section_counts(&groups, &all(&groups)), (3, 2));
+        assert_eq!(section_counts(&[], &[]), (0, 0));
+
+        // Filtered out groups are not counted.
+        let only_second_app = vec![Shown {
+            group: 3,
+            members: None,
+            forced_open: false,
+        }];
+        assert_eq!(section_counts(&groups, &only_second_app), (1, 0));
     }
 
     #[test]
@@ -559,6 +644,167 @@ mod tests {
         );
         assert_eq!(parse_page("stats:nope"), None);
         assert_eq!(parse_page("settings"), None);
+    }
+
+    #[test]
+    fn query_forces_the_matching_member_group_open_without_touching_stored_state() {
+        let mut list = ProcessList::new();
+        let procs = search_fixture();
+        list.regroup(&procs);
+        let brave = brave_key(&list);
+        assert!(list.expanded.is_empty(), "collapsed by default");
+
+        list.set_query("gpu", &procs);
+
+        let rows = list.rows();
+        assert_eq!(
+            rows[1],
+            Row::Group {
+                group: 0,
+                expanded: true,
+                expandable: true
+            }
+        );
+        assert_eq!(
+            rows.len(),
+            3,
+            "Apps header, group, one matching member; tool is hidden"
+        );
+        assert_eq!(rows[2], Row::Process { process: 2 });
+        assert!(list.expanded.is_empty(), "stored state is untouched");
+        assert!(!list.expanded.contains(&brave));
+    }
+
+    #[test]
+    fn clearing_the_query_restores_the_stored_expanded_state() {
+        let mut list = ProcessList::new();
+        let procs = search_fixture();
+        list.regroup(&procs);
+        let brave = brave_key(&list);
+
+        // Stored: collapsed. The search opens it, clearing closes it again.
+        list.set_query("helper", &procs);
+        assert_eq!(
+            list.rows().len(),
+            4,
+            "Apps header, group, two helpers; tool is hidden"
+        );
+        list.set_query("", &procs);
+        assert_eq!(
+            list.rows().len(),
+            4,
+            "collapsed: Apps header, group, Background header, tool"
+        );
+
+        // Stored: expanded. The query leaves it expanded, and clearing shows every member.
+        list.toggle_group(&brave);
+        assert_eq!(list.rows().len(), 7);
+        list.set_query("gpu", &procs);
+        assert_eq!(list.rows().len(), 3);
+        list.set_query("", &procs);
+        assert!(list.expanded.contains(&brave));
+        assert_eq!(list.rows().len(), 7, "all three members again");
+    }
+
+    #[test]
+    fn clicking_a_group_forced_open_by_the_search_does_not_change_stored_state() {
+        let mut list = ProcessList::new();
+        let procs = search_fixture();
+        list.regroup(&procs);
+        let brave = brave_key(&list);
+        list.set_query("gpu", &procs);
+        let before = list.rows().to_vec();
+
+        list.toggle_group(&brave);
+
+        assert!(list.expanded.is_empty(), "no stored change");
+        assert_eq!(list.rows(), before.as_slice(), "no visible change");
+        list.set_query("", &procs);
+        assert!(list.expanded.is_empty(), "comes back collapsed");
+    }
+
+    #[test]
+    fn group_name_match_shows_all_members_in_the_stored_state() {
+        let mut list = ProcessList::new();
+        let procs = search_fixture();
+        list.regroup(&procs);
+        let brave = brave_key(&list);
+
+        list.set_query("brave", &procs);
+        assert_eq!(
+            list.rows().len(),
+            2,
+            "collapsed: group row only, and the tool is hidden"
+        );
+
+        list.toggle_group(&brave);
+        assert_eq!(list.rows().len(), 5, "expanded: all three members");
+    }
+
+    #[test]
+    fn section_headers_count_only_the_shown_groups() {
+        let mut list = ProcessList::new();
+        let procs = search_fixture();
+        list.regroup(&procs);
+
+        list.set_query("tool", &procs);
+        assert_eq!(
+            list.rows()[0],
+            Row::SectionHeader {
+                kind: GroupKind::Background,
+                count: 1
+            }
+        );
+        assert_eq!(
+            list.rows().len(),
+            2,
+            "no Apps section when nothing in it matches"
+        );
+    }
+
+    #[test]
+    fn query_with_no_match_leaves_no_rows() {
+        let mut list = ProcessList::new();
+        let procs = search_fixture();
+        list.regroup(&procs);
+
+        list.set_query("zzz-nothing", &procs);
+
+        assert!(list.rows().is_empty());
+        assert_eq!(list.query(), "zzz-nothing");
+    }
+
+    #[test]
+    fn query_persists_across_snapshots_and_sorting() {
+        let mut list = ProcessList::new();
+        let procs = search_fixture();
+        list.regroup(&procs);
+        list.set_query("helper", &procs);
+
+        // A new snapshot with different numbers, then a sort change.
+        let next = vec![
+            process_in_bundle(10, "Brave Browser", 1, "/Applications/Brave Browser.app"),
+            process_in_bundle(
+                11,
+                "Brave Browser Helper",
+                9,
+                "/Applications/Brave Browser.app",
+            ),
+            process_in_bundle(
+                12,
+                "Brave Browser Helper (GPU)",
+                5,
+                "/Applications/Brave Browser.app",
+            ),
+            process(20, "tool", 999),
+        ];
+        list.regroup(&next);
+        assert_eq!(list.query(), "helper");
+        assert_eq!(list.rows().len(), 4);
+
+        list.click_column(SortColumn::Cpu, &next);
+        assert_eq!(list.query(), "helper");
+        assert_eq!(list.rows().len(), 4);
     }
 
     #[test]

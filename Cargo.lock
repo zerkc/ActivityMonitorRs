@@ -59,6 +59,7 @@ dependencies = [
  "image",
  "monitor-core",
  "monitor-macos",
+ "unicode-segmentation",
 ]
 
 [[package]]

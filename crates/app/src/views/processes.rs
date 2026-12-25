@@ -69,6 +69,13 @@ pub fn render(monitor: &Monitor, cx: &mut Context<Monitor>) -> impl IntoElement 
             }),
         );
 
+    // A query that matches nothing replaces the list with a message, centred in its area.
+    let body = if count == 0 && !monitor.processes.query().is_empty() {
+        no_matches(monitor.processes.query()).into_any_element()
+    } else {
+        list_area.into_any_element()
+    };
+
     div()
         .flex_1()
         .min_w_0()
@@ -78,7 +85,21 @@ pub fn render(monitor: &Monitor, cx: &mut Context<Monitor>) -> impl IntoElement 
         .p_3()
         .child(totals_row(monitor))
         .child(header_row(monitor, cx))
-        .child(list_area)
+        .child(body)
+}
+
+/// Shown in place of the list when the search matches nothing.
+fn no_matches(query: &str) -> Div {
+    div()
+        .debug_selector(|| "no-matches".into())
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(theme::color(theme::TEXT_DIM))
+        .child(format!("No processes match \"{query}\""))
 }
 
 /// Content height of the process list as laid out last frame, `0` before the first layout.
