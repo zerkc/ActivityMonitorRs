@@ -101,7 +101,7 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
   - Real app icon on each group row, and on member rows whose own bundle has one; a neutral generic icon for processes without a bundle. Small icons for the Processes and Stats sidebar entries.
   - Source: `NSWorkspace.iconForFile` on the bundle, drawn to 32x32 BGRA. Load lazily for visible rows, off the UI thread, cached by bundle path, evicted (including `drop_image`) when the group disappears.
   - Measured with a probe over 55 installed apps: 4 KB per icon, about 8 ms each, +3 MB footprint for all 55.
-- [ ] T6 Title bar tabs and larger section titles (requested by the user on 2026-12-24). Route: delegated (multi-file). Depends on T5.
+- [x] T6 Title bar tabs and larger section titles (requested by the user on 2026-12-24). Route: delegated (multi-file). Depends on T5. Commit 0fff15f.
   - Remove the left sidebar. "Processes" and "Stats" become tabs inside the window title bar.
   - Larger "Apps" and "Background processes" section titles.
   - Defect: background services shipped as `.app` bundles (`privatecloudcomputed`, `sociallayerd`, `UserNotificationCenter`) are listed under Apps. Decide with the live activation policy, not only Info.plist flags.
@@ -122,7 +122,9 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 - T4: 97 tests pass (core 31, app 30, macos 36), clippy and fmt clean. Release binary with real data: 59 MB footprint at 30 s and at 90 s on Processes, 56 MB on Stats; 1.9% of one core. Network totals match `netstat` (32.3 GiB). Thread count 3733-3998, consistent with `top`. Per-process network rechecked: `claude` 66 of 75 KB/s total.
 - Not verified by a test: scrollbar drag. Real-window screenshots are blocked by the missing screen-recording permission; captures are offscreen renders.
 - T5: all tests pass, clippy and fmt clean. Footprint 71 MB at 80 s, 68 MB at 110 s. CPU compared side by side with the previous commit, 60 s, both start orders: frontmost window 5.1% before / 6.2% after, background window 2.6% before / 3.3% after (percent of one core). The frontmost window costs more in both versions; the earlier 1.9% figure is not representative.
+- T6: 117 tests pass (core 37, app 43, macos 37), clippy and fmt clean. Release footprint 66 MB at 40 s. Apps lists only regular apps; the three misplaced services moved out. Calculator launched during a dump was classified as an app.
+- Needs a manual check in the real window: dragging by the title bar, double click on it, traffic light alignment, scrollbar drag.
 
 ## Next step
 
-T6.
+User review of the real window. Merge to `main` only with explicit confirmation.
