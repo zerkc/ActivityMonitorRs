@@ -8,6 +8,7 @@ mod demo;
 mod filter;
 mod icons;
 mod sampling;
+mod settings;
 mod state;
 mod theme;
 mod views;
@@ -55,6 +56,13 @@ fn main() {
         // Icons load on their own worker thread through the real macOS loader.
         let icons = icons::Icons::spawn(Arc::new(monitor_macos::load_icon));
 
+        // Read once, before the window opens. A missing or damaged file gives the defaults.
+        let settings_path = settings::default_path();
+        let saved = settings_path
+            .as_deref()
+            .map(settings::load)
+            .unwrap_or_default();
+
         let bounds = Bounds::centered(None, size(px(1000.), px(700.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -70,7 +78,13 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Monitor::new(samples, page, card, icons, window, cx))
+            cx.new(|cx| {
+                Monitor::new(samples, page, card, icons, window, cx)
+                    .with_memory_display(saved.memory_display)
+                    .with_settings_path(settings_path)
+                    // The only place the real `kill` is wired in; tests inject a recorder.
+                    .with_signal_sender(Arc::new(monitor_macos::signal::send))
+            })
         })
         .detach_and_log_err(cx);
         cx.activate(true);

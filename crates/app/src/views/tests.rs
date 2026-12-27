@@ -1,33 +1,47 @@
 //! Interaction tests on the real views, driven by GPUI's simulated input. Elements are found
 //! through their debug selectors, and clicks are delivered at the element's rendered bounds.
 
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use gpui::{
-    AppContext as _, Entity, Modifiers, TestAppContext, VisualContext as _, VisualTestContext, px,
+    AppContext as _, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualContext as _,
+    VisualTestContext, px,
 };
 use monitor_core::{Sampler, SortColumn};
+use monitor_macos::signal::Signal;
 
 use super::Monitor;
+use super::context_menu::{self, SignalSender};
 use crate::demo::DemoSampler;
 use crate::icons::Icons;
-use crate::state::{Page, ProcessList, Row, StatsCard};
+use crate::state::{MemoryDisplay, MenuTarget, Page, ProcessList, Row, StatsCard};
 
 /// Height of one row of the process list, as laid out in `processes::ROW_HEIGHT`.
 const ROW_HEIGHT: f32 = 28.;
 
-/// Opens a Monitor in a test window with one demo snapshot applied and drawn.
+/// Opens a Monitor in a test window with one demo snapshot applied and drawn. Signals go nowhere.
 fn open(
     cx: &mut TestAppContext,
     page: Page,
     card: StatsCard,
 ) -> (Entity<Monitor>, &mut VisualTestContext) {
+    open_with_sender(cx, page, card, context_menu::noop_sender())
+}
+
+/// Like `open`, with `sender` in place of the real `kill`.
+fn open_with_sender(
+    cx: &mut TestAppContext,
+    page: Page,
+    card: StatsCard,
+    sender: SignalSender,
+) -> (Entity<Monitor>, &mut VisualTestContext) {
     cx.update(crate::views::install_keybindings);
     // Keep the sender alive for the whole test; the monitor only drains the channel.
     let (tx, rx) = mpsc::sync_channel(1);
     std::mem::forget(tx);
-    let (monitor, cx) =
-        cx.add_window_view(move |window, cx| Monitor::new(rx, page, card, no_icons(), window, cx));
+    let (monitor, cx) = cx.add_window_view(move |window, cx| {
+        Monitor::new(rx, page, card, no_icons(), window, cx).with_signal_sender(sender)
+    });
     let snapshot = DemoSampler::new().sample();
     monitor.update(cx, |m, cx| m.apply(snapshot, cx));
     cx.run_until_parked();
@@ -48,15 +62,72 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
-/// Clicks the row at `index` of the process list (0 is the first section header).
-fn click_row(cx: &mut VisualTestContext, index: usize) {
+/// Centre of the row at `index` of the process list (0 is the first section header).
+fn row_point(cx: &mut VisualTestContext, index: usize) -> gpui::Point<Pixels> {
     let list = cx
         .debug_bounds("process-list")
         .expect("process list is rendered");
     let y = list.origin.y + px(ROW_HEIGHT * (index as f32 + 0.5));
     let x = list.origin.x + list.size.width / 2.;
-    cx.simulate_click(gpui::point(x, y), Modifiers::none());
+    gpui::point(x, y)
+}
+
+/// Clicks the row at `index` of the process list.
+fn click_row(cx: &mut VisualTestContext, index: usize) {
+    let at = row_point(cx, index);
+    cx.simulate_click(at, Modifiers::none());
     cx.run_until_parked();
+}
+
+/// Right-clicks the row at `index`: mouse down and up with the right button.
+fn right_click_row(cx: &mut VisualTestContext, index: usize) {
+    let at = row_point(cx, index);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Target of the open context menu, or `None` when no menu is open.
+fn menu_target(monitor: &Entity<Monitor>, cx: &mut VisualTestContext) -> Option<MenuTarget> {
+    monitor.read_with(cx, |m, _| m.context_menu.as_ref().map(|c| c.target.clone()))
+}
+
+/// Pids of the group `key` as the snapshot holds them, in member order.
+fn group_pids(monitor: &Entity<Monitor>, cx: &mut VisualTestContext, key: &str) -> Vec<i32> {
+    monitor.read_with(cx, |m, _| {
+        let group = m
+            .processes
+            .groups()
+            .iter()
+            .find(|g| &*g.key == key)
+            .expect("group exists");
+        group
+            .members
+            .iter()
+            .map(|&i| m.snapshot.processes[i].pid)
+            .collect()
+    })
+}
+
+/// Pid of the process row at `index`, which must be a member row.
+fn process_row_pid(monitor: &Entity<Monitor>, cx: &mut VisualTestContext, index: usize) -> i32 {
+    monitor.read_with(cx, |m, _| match m.processes.rows()[index] {
+        Row::Process { process } => m.snapshot.processes[process].pid,
+        ref other => panic!("row {index} is not a member row: {other:?}"),
+    })
+}
+
+/// Records `(pid, signal)` for each call instead of sending anything.
+type Sent = Arc<Mutex<Vec<(i32, Signal)>>>;
+
+fn recorder() -> (SignalSender, Sent) {
+    let sent: Sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = sent.clone();
+    let sender: SignalSender = Arc::new(move |pid, signal| {
+        sink.lock().unwrap().push((pid, signal));
+        Ok(())
+    });
+    (sender, sent)
 }
 
 fn group_row_key(list: &ProcessList, index: usize) -> (std::sync::Arc<str>, bool) {
@@ -86,6 +157,28 @@ fn clicking_a_column_header_changes_the_sort(cx: &mut TestAppContext) {
     assert!(
         !flipped.descending,
         "clicking the active column flips the direction"
+    );
+}
+
+#[gpui::test]
+fn clicking_the_memory_total_toggles_the_display_mode(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    assert_eq!(
+        monitor.read_with(cx, |m, _| m.memory_display),
+        MemoryDisplay::Percent,
+        "the default is the percent"
+    );
+
+    click(cx, "memory-display-toggle");
+    assert_eq!(
+        monitor.read_with(cx, |m, _| m.memory_display),
+        MemoryDisplay::Used
+    );
+
+    click(cx, "memory-display-toggle");
+    assert_eq!(
+        monitor.read_with(cx, |m, _| m.memory_display),
+        MemoryDisplay::Percent
     );
 }
 
@@ -389,4 +482,162 @@ fn paste_removes_line_breaks(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-v");
 
     assert_eq!(search_text(&monitor, cx), "brave");
+}
+
+#[gpui::test]
+fn right_clicking_a_group_row_targets_every_member_process(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    let (key, expandable) = monitor.read_with(cx, |m, _| group_row_key(&m.processes, 1));
+    assert!(expandable, "the first app group has several members");
+    let expected = group_pids(&monitor, cx, &key);
+
+    right_click_row(cx, 1);
+
+    let target = menu_target(&monitor, cx).expect("the menu opens");
+    assert_eq!(target.pids, expected);
+    assert!(target.pids.len() > 1);
+    assert!(
+        cx.debug_bounds("context-menu").is_some(),
+        "the menu is drawn"
+    );
+}
+
+#[gpui::test]
+fn right_clicking_a_member_row_targets_only_that_process(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    click_row(cx, 1);
+    let pid = process_row_pid(&monitor, cx, 2);
+
+    right_click_row(cx, 2);
+
+    assert_eq!(
+        menu_target(&monitor, cx).expect("the menu opens").pids,
+        vec![pid]
+    );
+}
+
+#[gpui::test]
+fn right_clicking_a_section_header_opens_no_menu(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+
+    right_click_row(cx, 0);
+
+    assert!(menu_target(&monitor, cx).is_none());
+    assert!(cx.debug_bounds("context-menu").is_none());
+}
+
+#[gpui::test]
+fn the_menu_opens_at_the_click_position(cx: &mut TestAppContext) {
+    let (_monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    let at = row_point(cx, 1);
+
+    right_click_row(cx, 1);
+
+    let panel = cx.debug_bounds("context-menu").expect("the menu is drawn");
+    assert!((f32::from(panel.origin.x) - f32::from(at.x)).abs() < 1.);
+    assert!((f32::from(panel.origin.y) - f32::from(at.y)).abs() < 1.);
+}
+
+#[gpui::test]
+fn escape_closes_the_menu(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    right_click_row(cx, 1);
+    assert!(menu_target(&monitor, cx).is_some());
+
+    cx.simulate_keystrokes("escape");
+
+    assert!(menu_target(&monitor, cx).is_none());
+}
+
+#[gpui::test]
+fn escape_closes_the_menu_while_the_search_field_has_focus(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    cx.simulate_keystrokes("cmd-f");
+    right_click_row(cx, 1);
+    assert!(menu_target(&monitor, cx).is_some());
+
+    cx.simulate_keystrokes("escape");
+
+    assert!(menu_target(&monitor, cx).is_none());
+}
+
+#[gpui::test]
+fn clicking_outside_the_menu_closes_it(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    right_click_row(cx, 1);
+    let list = cx
+        .debug_bounds("process-list")
+        .expect("process list is rendered");
+    // The left edge is far from the menu, which opens at the middle of the row.
+    let at = gpui::point(list.origin.x + px(5.), row_point(cx, 1).y);
+
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(menu_target(&monitor, cx).is_none());
+}
+
+#[gpui::test]
+fn end_task_sends_sigterm_to_every_member_and_closes_the_menu(cx: &mut TestAppContext) {
+    let (sender, sent) = recorder();
+    let (monitor, cx) = open_with_sender(cx, Page::Processes, StatsCard::Cpu, sender);
+    let (key, _) = monitor.read_with(cx, |m, _| group_row_key(&m.processes, 1));
+    let expected = group_pids(&monitor, cx, &key);
+    right_click_row(cx, 1);
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "opening the menu signals nothing"
+    );
+
+    click(cx, "context-menu-end-task");
+
+    let want: Vec<(i32, Signal)> = expected.iter().map(|&p| (p, Signal::Terminate)).collect();
+    assert_eq!(*sent.lock().unwrap(), want);
+    assert!(menu_target(&monitor, cx).is_none());
+}
+
+#[gpui::test]
+fn kill_task_sends_sigkill_to_the_single_process(cx: &mut TestAppContext) {
+    let (sender, sent) = recorder();
+    let (monitor, cx) = open_with_sender(cx, Page::Processes, StatsCard::Cpu, sender);
+    click_row(cx, 1);
+    let pid = process_row_pid(&monitor, cx, 2);
+    right_click_row(cx, 2);
+
+    click(cx, "context-menu-kill-task");
+
+    assert_eq!(*sent.lock().unwrap(), vec![(pid, Signal::Kill)]);
+    assert!(menu_target(&monitor, cx).is_none());
+}
+
+#[gpui::test]
+fn a_failed_signal_is_reported_and_the_other_members_still_get_theirs(cx: &mut TestAppContext) {
+    // Like EPERM on another user's process: every call fails, and every pid must still be tried.
+    let sent: Sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = sent.clone();
+    let sender: SignalSender = Arc::new(move |pid, signal| {
+        sink.lock().unwrap().push((pid, signal));
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    });
+    let (monitor, cx) = open_with_sender(cx, Page::Processes, StatsCard::Cpu, sender);
+    let (key, _) = monitor.read_with(cx, |m, _| group_row_key(&m.processes, 1));
+    let expected = group_pids(&monitor, cx, &key);
+    right_click_row(cx, 1);
+
+    click(cx, "context-menu-kill-task");
+
+    let want: Vec<(i32, Signal)> = expected.iter().map(|&p| (p, Signal::Kill)).collect();
+    assert_eq!(*sent.lock().unwrap(), want);
+    assert!(menu_target(&monitor, cx).is_none());
+}
+
+#[gpui::test]
+fn changing_the_page_closes_the_menu(cx: &mut TestAppContext) {
+    let (monitor, cx) = open(cx, Page::Processes, StatsCard::Cpu);
+    right_click_row(cx, 1);
+
+    monitor.update_in(cx, |m, window, cx| m.show_page(Page::Stats, window, cx));
+    cx.run_until_parked();
+
+    assert!(menu_target(&monitor, cx).is_none());
 }

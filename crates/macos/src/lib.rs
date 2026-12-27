@@ -8,6 +8,7 @@ use std::time::Instant;
 pub use icons::{IconBitmap, load_icon};
 pub use monitor_core::Sampler;
 use monitor_core::{CpuStats, GpuStats, NetworkStats, ProcessSample, Snapshot, Usage};
+pub use signal::Signal;
 
 mod apps;
 mod cache;
@@ -24,6 +25,7 @@ mod nstat;
 mod processes;
 mod ps;
 mod rates;
+pub mod signal;
 mod smc;
 mod sysctl;
 

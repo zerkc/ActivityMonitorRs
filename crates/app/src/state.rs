@@ -30,6 +30,55 @@ pub enum StatsCard {
     Gpu,
 }
 
+/// What the Memory total in the Processes totals row shows. Saved in the settings file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoryDisplay {
+    /// Share of total memory in use, e.g. `45%`.
+    #[default]
+    Percent,
+    /// Used and total memory in GB, e.g. `7.2/16.0 GB`.
+    Used,
+}
+
+impl MemoryDisplay {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Percent => Self::Used,
+            Self::Used => Self::Percent,
+        }
+    }
+
+    /// Parses the name written to the settings file. Any other value is `None`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "percent" => Some(Self::Percent),
+            "used" => Some(Self::Used),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Percent => "percent",
+            Self::Used => "used",
+        }
+    }
+}
+
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// The Memory total as text. `None` when the total is unknown (zero), which the caller shows as a
+/// dash. Used/total uses the same one-decimal GB as the Stats page.
+pub fn format_memory_total(mode: MemoryDisplay, used: u64, total: u64) -> Option<String> {
+    if total == 0 {
+        return None;
+    }
+    Some(match mode {
+        MemoryDisplay::Percent => format!("{:.0}%", used as f64 / total as f64 * 100.0),
+        MemoryDisplay::Used => format!("{:.1}/{:.1} GB", used as f64 / GIB, total as f64 / GIB),
+    })
+}
+
 /// One visible row of the Processes list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -244,6 +293,52 @@ impl ProcessList {
     }
 }
 
+/// What a right-click on a process row acts on. The pids are copied when the menu opens, so the
+/// menu keeps its target after the list refreshes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuTarget {
+    pub name: String,
+    pub pids: Vec<i32>,
+}
+
+impl MenuTarget {
+    /// The menu's header line. A group says how many processes it covers, e.g. `Safari (12 processes)`.
+    pub fn title(&self) -> String {
+        if self.pids.len() > 1 {
+            format!("{} ({} processes)", self.name, self.pids.len())
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Target of a right-click on a single process row.
+pub fn process_target(process: &ProcessSample) -> MenuTarget {
+    MenuTarget {
+        name: process.name.to_string(),
+        pids: vec![process.pid],
+    }
+}
+
+/// Target of a right-click on a group row: every member process, looked up by the stable group
+/// key in the current list. `None` when no group has that key.
+pub fn group_target(
+    groups: &[ProcessGroup],
+    processes: &[ProcessSample],
+    key: &str,
+) -> Option<MenuTarget> {
+    let group = groups.iter().find(|g| &*g.key == key)?;
+    Some(MenuTarget {
+        name: group.name.to_string(),
+        pids: group
+            .members
+            .iter()
+            .filter_map(|&i| processes.get(i))
+            .map(|p| p.pid)
+            .collect(),
+    })
+}
+
 /// Fixed-length sparkline and chart histories, fed once per snapshot.
 /// Missing values are stored as `NaN` so the time axis stays aligned.
 #[derive(Debug)]
@@ -300,6 +395,127 @@ impl Histories {
         for (history, core) in self.cores.iter_mut().zip(&snapshot.cpu.cores) {
             history.push(core.usage_percent);
         }
+    }
+}
+
+#[cfg(test)]
+mod menu_target_tests {
+    use super::*;
+    use monitor_core::Usage;
+
+    fn process(pid: i32, name: &str) -> ProcessSample {
+        ProcessSample {
+            pid,
+            parent_pid: 1,
+            responsible_pid: None,
+            name: Arc::from(name),
+            exe: None,
+            is_app: false,
+            usage: Usage::default(),
+        }
+    }
+
+    #[test]
+    fn a_single_process_is_titled_by_its_name() {
+        let target = process_target(&process(42, "Notes"));
+        assert_eq!(
+            target,
+            MenuTarget {
+                name: "Notes".into(),
+                pids: vec![42]
+            }
+        );
+        assert_eq!(target.title(), "Notes");
+    }
+
+    #[test]
+    fn a_group_title_counts_its_members() {
+        let target = MenuTarget {
+            name: "Safari".into(),
+            pids: vec![1, 2, 3],
+        };
+        assert_eq!(target.title(), "Safari (3 processes)");
+    }
+
+    #[test]
+    fn a_group_targets_the_pids_of_its_members_not_its_row_index() {
+        let processes = vec![process(10, "a"), process(20, "b"), process(30, "c")];
+        // Members are indices into `processes`; this group holds the first and last entries.
+        let groups = vec![ProcessGroup {
+            key: Arc::from("app:/x.app"),
+            name: Arc::from("X"),
+            kind: GroupKind::App,
+            usage: Usage::default(),
+            members: vec![2, 0],
+        }];
+
+        assert_eq!(
+            group_target(&groups, &processes, "app:/x.app"),
+            Some(MenuTarget {
+                name: "X".into(),
+                pids: vec![30, 10]
+            })
+        );
+    }
+
+    #[test]
+    fn a_key_with_no_group_has_no_target() {
+        assert_eq!(group_target(&[], &[], "app:/gone.app"), None);
+    }
+}
+
+#[cfg(test)]
+mod memory_display_tests {
+    use super::*;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn toggle_switches_between_the_two_modes() {
+        assert_eq!(MemoryDisplay::default(), MemoryDisplay::Percent);
+        assert_eq!(MemoryDisplay::Percent.toggle(), MemoryDisplay::Used);
+        assert_eq!(MemoryDisplay::Used.toggle(), MemoryDisplay::Percent);
+    }
+
+    #[test]
+    fn parse_accepts_only_the_stored_names() {
+        assert_eq!(
+            MemoryDisplay::parse("percent"),
+            Some(MemoryDisplay::Percent)
+        );
+        assert_eq!(MemoryDisplay::parse("used"), Some(MemoryDisplay::Used));
+        assert_eq!(MemoryDisplay::parse("Used"), None);
+        assert_eq!(MemoryDisplay::parse(""), None);
+    }
+
+    #[test]
+    fn as_str_round_trips_through_parse() {
+        for mode in [MemoryDisplay::Percent, MemoryDisplay::Used] {
+            assert_eq!(MemoryDisplay::parse(mode.as_str()), Some(mode));
+        }
+    }
+
+    #[test]
+    fn percent_mode_shows_the_rounded_share_of_total() {
+        assert_eq!(
+            format_memory_total(MemoryDisplay::Percent, 45, 100),
+            Some("45%".to_owned())
+        );
+    }
+
+    #[test]
+    fn used_mode_shows_used_and_total_in_gib_with_one_decimal() {
+        let used = (GIB as f64 * 7.2) as u64;
+        assert_eq!(
+            format_memory_total(MemoryDisplay::Used, used, 16 * GIB),
+            Some("7.2/16.0 GB".to_owned())
+        );
+    }
+
+    #[test]
+    fn no_total_means_no_text_in_either_mode() {
+        assert_eq!(format_memory_total(MemoryDisplay::Percent, 0, 0), None);
+        assert_eq!(format_memory_total(MemoryDisplay::Used, 0, 0), None);
     }
 }
 

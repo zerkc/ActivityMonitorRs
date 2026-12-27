@@ -21,6 +21,8 @@ mod demo;
 mod filter;
 #[path = "../src/icons.rs"]
 mod icons;
+#[path = "../src/settings.rs"]
+mod settings;
 #[path = "../src/state.rs"]
 mod state;
 #[path = "../src/theme.rs"]

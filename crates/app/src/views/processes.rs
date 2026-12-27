@@ -14,7 +14,7 @@ use monitor_core::{GroupKind, ProcessGroup, SortColumn, Usage};
 use super::Monitor;
 use super::scrollbar;
 use crate::icons::{IconState, Icons};
-use crate::state::Row;
+use crate::state::{Row, format_memory_total, process_target};
 use crate::theme;
 
 const DASH: &str = "—";
@@ -83,7 +83,7 @@ pub fn render(monitor: &Monitor, cx: &mut Context<Monitor>) -> impl IntoElement 
         .flex()
         .flex_col()
         .p_3()
-        .child(totals_row(monitor))
+        .child(totals_row(monitor, cx))
         .child(header_row(monitor, cx))
         .child(body)
 }
@@ -165,14 +165,11 @@ fn drag_scrollbar(
 }
 
 /// Overall usage above each metric column, as Windows shows it.
-fn totals_row(monitor: &Monitor) -> Div {
+fn totals_row(monitor: &Monitor, cx: &mut Context<Monitor>) -> Div {
     let snapshot = &monitor.snapshot;
     let memory = &snapshot.memory;
-    let memory_percent = if memory.total == 0 {
-        None
-    } else {
-        Some(memory.used as f64 / memory.total as f64 * 100.0)
-    };
+    let memory_text = format_memory_total(monitor.memory_display, memory.used, memory.total)
+        .unwrap_or_else(|| DASH.to_owned());
     let gpu = snapshot.gpu.as_ref().map(|g| f64::from(g.usage_percent));
     let network = snapshot.network.rx_bps + snapshot.network.tx_bps;
 
@@ -187,10 +184,17 @@ fn totals_row(monitor: &Monitor) -> Div {
             format!("{:.0}%", snapshot.cpu.total_percent),
             CPU_W,
         ))
-        .child(total_cell(
-            memory_percent.map_or(DASH.to_owned(), |p| format!("{p:.0}%")),
-            MEMORY_W,
-        ))
+        // Clickable: the choice of display is remembered across launches (see settings.rs).
+        .child(
+            total_cell(memory_text, MEMORY_W)
+                .id("memory-display-toggle")
+                .debug_selector(|| "memory-display-toggle".into())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::color(theme::HOVER_BG)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_memory_display(cx);
+                })),
+        )
         .child(total_cell(
             gpu.map_or(DASH.to_owned(), |g| format!("{g:.0}%")),
             GPU_W,
@@ -309,7 +313,16 @@ fn row(monitor: &mut Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElemen
                 (true, false) => "▸",
             };
             let icon = icon_slot(&mut monitor.icons, g.bundle());
-            let el = data_row(ix, 0., chevron, icon, g.name.to_string(), count, g.usage);
+            // Keyed by the group's stable key, like the click. The menu takes every member's pid
+            // from the list at the moment it opens.
+            let menu_key = g.key.clone();
+            let el = data_row(ix, 0., chevron, icon, g.name.to_string(), count, g.usage)
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this: &mut Monitor, ev: &MouseDownEvent, _, cx| {
+                        this.open_group_menu(ev.position, &menu_key, cx);
+                    }),
+                );
             if expandable {
                 // Toggle by key: the group index may change before the click arrives.
                 let key = g.key.clone();
@@ -325,6 +338,7 @@ fn row(monitor: &mut Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElemen
         Row::Process { process } => {
             let p = &monitor.snapshot.processes[process];
             let icon = icon_slot(&mut monitor.icons, process_bundle(p));
+            let target = process_target(p);
             data_row(
                 ix,
                 INDENT,
@@ -333,6 +347,12 @@ fn row(monitor: &mut Monitor, ix: usize, cx: &mut Context<Monitor>) -> AnyElemen
                 p.name.to_string(),
                 String::new(),
                 p.usage,
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this: &mut Monitor, ev: &MouseDownEvent, _, cx| {
+                    this.open_context_menu(ev.position, target.clone(), cx);
+                }),
             )
             .into_any_element()
         }
