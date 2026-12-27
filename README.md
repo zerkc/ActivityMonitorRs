@@ -106,3 +106,7 @@ Unavailable values are shown as `—`. They are never estimated.
 - **Interface counters** cover physical `en*` interfaces only. Byte totals are cumulative since boot, so they can differ from a tool that also counts virtual interfaces.
 - **Apps are Dock-visible processes.** A bundle whose live activation policy is not Regular (background services, menu-bar agents) is listed under Background processes. A newly launched app appears within a few seconds, once AppKit knows it.
 - **Apple silicon only.** Intel Macs are untested.
+
+## License
+
+[MIT](LICENSE). `crates/app/src/views/search_input.rs` contains portions derived from GPUI's `input` example, Copyright 2022 - 2025 Zed Industries, Inc., under the [Apache License 2.0](third_party/gpui/LICENSE-APACHE).

@@ -1,3 +1,7 @@
+// Portions derived from GPUI's `examples/input.rs`, Copyright 2022 - 2025 Zed Industries, Inc.,
+// licensed under the Apache License 2.0 (see third_party/gpui/LICENSE-APACHE). Modified for
+// ActivityMonitorRs: single-line search field, grapheme-aware editing, search events.
+
 //! The search field in the title bar: a single-line text input on GPUI's `EntityInputHandler`
 //! (the same mechanism as GPUI's `input` example), so IME, accents and the system clipboard work.
 //!

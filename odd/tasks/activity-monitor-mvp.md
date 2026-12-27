@@ -136,4 +136,4 @@ A group is an "App" when any member has `is_app`; otherwise "Background". A bund
 
 ## Next step
 
-User review of the real window. Merge to `main` only with explicit confirmation.
+The user confirmed the merge to `main`, the MIT license and publication on 2026-12-26. Manual checks of the real window remain open.
